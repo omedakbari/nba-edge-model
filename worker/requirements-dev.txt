@@ -4,8 +4,8 @@
 # Two worker tests check that the worker's calibration matches the main package's
 # (tests/test_calibration_apply.py imports src.models.calibration, which imports numpy and pandas at the top).
 # Same lower bounds as the root requirements.txt. DECISIONS.md D24.
-numpy>=1.25.0
-pandas>=2.1.0
+numpy>=2.5.5
+pandas>=3.1.1
 # pgserver bundles a throwaway Postgres so the database tests run on the Mac without Docker. CI installs it too
 # but uses its Postgres service container via TEST_DATABASE_URL, which conftest.py checks first.
 pgserver>=0.1.4
