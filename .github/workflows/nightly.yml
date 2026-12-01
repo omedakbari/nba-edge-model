@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Comma list (blank = all): schedule,boxscores,validate,prune,grade"
+        description: "Comma list (blank = all): schedule,boxscores,box_refresh,validate,pick_snapshots,prune,grade,bets"
         required: false
         default: ""
 

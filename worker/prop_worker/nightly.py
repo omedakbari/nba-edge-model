@@ -1,10 +1,12 @@
 """Nightly (6am ET): finish last night's box scores, validate them, prune quotes, grade picks and bets.
 
-Run:  python -m prop_worker.nightly [--jobs schedule,boxscores,validate,pick_snapshots,prune,grade,bets]
+Run:  python -m prop_worker.nightly [--jobs schedule,boxscores,box_refresh,validate,pick_snapshots,prune,grade,bets]
                                      [--from-et-hour 6] [--no-alert]
 
 schedule + boxscores first so games that ended after the last 1am ingest run are loaded before the
-10-player validation (against PropLine) looks at them. Exit 1 if any job is red or errored.
+10-player validation (against PropLine) looks at them. box_refresh then re-downloads every one of last
+night's ESPN box scores and saves ESPN's later stat corrections (DECISIONS.md D23), so validate and grading
+see the corrected numbers. Exit 1 if any job is red or errored.
 --from-et-hour 6: .github/workflows/nightly.yml fires at 10:00 and 11:00 UTC (6am ET in EDT and EST), but
 GitHub starts scheduled runs hours late (Nov 2026: 1-3pm ET, every day). So the first run at or after
 6am ET does the work and any later run that day exits 0. (--only-at-et-hour, the old exact-hour gate,
@@ -23,10 +25,12 @@ from . import config
 from .db import connect
 from .util import utcnow
 
-JOBS = {"schedule": schedule.run, "boxscores": boxscores.run, "validate": validate.run,
+JOBS = {"schedule": schedule.run, "boxscores": boxscores.run,
+        "box_refresh": boxscores.refresh_run,          # BEFORE validate: ESPN's stat corrections (D23)
+        "validate": validate.run,
         "pick_snapshots": pick_snapshots.run,          # BEFORE prune: archive pick-time Kalshi prices (D15)
         "prune": prune.run, "grade": grade.run, "bets": bets_grade.run}
-NIGHTLY_ONLY = ("validate", "pick_snapshots", "prune", "grade", "bets")       # schedule/boxscores also run every ingest
+NIGHTLY_ONLY = ("box_refresh", "validate", "pick_snapshots", "prune", "grade", "bets")       # schedule/boxscores also run every ingest
 
 
 def ran_since(since) -> bool:

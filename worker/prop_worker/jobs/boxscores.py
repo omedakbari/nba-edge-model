@@ -12,6 +12,9 @@ first re-applies pending rows whose player has since been linked (override, manu
 
 Rows already loaded from nba_edge.db (source 'nba_edge_db') are never overwritten.
 DNPs are stored with did_not_play = true and null stats.
+
+refresh_run (nightly job `box_refresh`, DECISIONS.md D23) re-downloads last night's finals that are already
+loaded, saves ESPN's later stat corrections and regrades the bets that depend on them.
 """
 
 from __future__ import annotations
@@ -178,6 +181,90 @@ def run(ctx: Context) -> JobResult:
                      red_reasons=red, warnings=warnings,
                      meta={"finals": len(finals), "games_loaded": loaded_games, "pending_new": held,
                            "pending_reapplied": reapplied})
+
+
+# ── box_refresh: pick up ESPN's stat corrections for last night (nightly only, DECISIONS.md D23) ─────────
+#
+# run() above stores a game once, soon after it ends. ESPN posts official stat corrections hours later, so
+# the stored copy can be wrong (2026-11-29: Mike Conley ast stored 1, ESPN later 0; Mohamed Diawara blk
+# stored 0, later 1). PropLine already had the corrected numbers, so validate compared our stale copy with a
+# corrected one and went red. The nightly now re-downloads every one of last night's ESPN games BEFORE
+# validate, writes any value that changed, and regrades the bets that depend on it.
+
+def refresh_target(ctx: Context):
+    """Last night: the same date validate checks (validate.target_date)."""
+    return ctx.options.get("date") or (ctx.slate - timedelta(days=1))
+
+
+def _same(a, b) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return float(a) == float(b)
+
+
+def _fmt(v):
+    return "None" if v is None else (int(v) if float(v).is_integer() else float(v))
+
+
+def refresh_run(ctx: Context) -> JobResult:
+    from ..bets import regrade
+
+    d = refresh_target(ctx)
+    finals = ctx.conn.execute(
+        """select g.game_id, g.espn_event_id, g.away_team, g.home_team from games g
+           where g.sport = %s and g.game_date = %s and g.status = 'final' and g.espn_event_id is not null
+             and exists (select 1 from game_logs l where l.game_id = g.game_id and l.source = 'espn')
+           order by g.game_id""", (config.SPORT, d)).fetchall()
+    linker = Linker(ctx.conn, now=ctx.now)
+    rows_in = rows_out = 0
+    red, warnings, corrections = [], [], []
+    for game_id, event_id, away, home in finals:
+        r = ctx.session.get(f"{config.ESPN_BASE}/summary", params={"event": event_id})
+        r.raise_for_status()
+        rows, problems = parse_summary(r.json(), ctx.teams["by_espn_abbr"])
+        rows_in += len(rows)
+        if problems:
+            red.append(f"{d} {away}@{home} (ESPN {event_id}) not refreshed: " + "; ".join(problems))
+            continue
+        stored = {pid: dict(zip(("did_not_play",) + COLUMNS, vals)) for pid, *vals in ctx.conn.execute(
+            f"""select player_id, did_not_play, {", ".join(COLUMNS)} from game_logs
+                where sport = %s and game_id = %s and source = 'espn'""", (config.SPORT, game_id)).fetchall()}
+        for row in rows:
+            pid = linker.resolve(External("espn", row["espn_athlete_id"], row["name"], row["team_abbr"]))
+            if pid is None or pid not in stored:
+                continue                  # unlinked rows wait in pending_rows (boxscores.run handles them)
+            rows_out += 1
+            old = stored[pid]
+            changed = [c for c in COLUMNS if not _same(old[c], row[c])]
+            if not changed and bool(old["did_not_play"]) == row["did_not_play"]:
+                continue
+            ctx.conn.execute(_INSERT, dict(row, sport=config.SPORT, game_id=game_id, player_id=pid,
+                                           fetched_at=ctx.now))
+            text = ", ".join(f"{c} {_fmt(old[c])} -> {_fmt(row[c])}" for c in changed) or \
+                f"did_not_play {bool(old['did_not_play'])} -> {row['did_not_play']}"
+            regraded = {}
+            for c in changed or ["min"]:
+                for bid, was, now in regrade(ctx.conn, pid, d, c,
+                                             f"regraded {ctx.now_et:%Y-%m-%d}: ESPN corrected {c} "
+                                             f"{_fmt(old[c])} -> {_fmt(row[c])}", now=ctx.now):
+                    regraded.setdefault(bid, [was, now])[1] = now
+            # A validate recheck still open for a corrected cell is settled here, so it isn't reported twice.
+            for c in changed:
+                ctx.conn.execute(
+                    """update validate_rechecks set checked_at = %s, outcome = 'updated', espn_value = %s,
+                              bets_regraded = %s
+                       where sport = %s and game_id = %s and player_id = %s and stat = %s and checked_at is null""",
+                    (ctx.now, row[c], len(regraded), config.SPORT, game_id, pid, c))
+            flips = [f"bet {b} {w}->{n}" for b, (w, n) in regraded.items() if w != n]
+            warnings.append(f"ESPN corrected {row['name']} ({row['team_abbr']}) on {d}: {text}; "
+                            f"{len(regraded)} bet(s) regraded" + (f" ({', '.join(flips)})" if flips else ""))
+            corrections.append({"player": row["name"], "team": row["team_abbr"], "game_id": game_id,
+                                "changes": {c: [_fmt(old[c]), _fmt(row[c])] for c in changed},
+                                "regraded": [{"bet": b, "was": w, "now": n} for b, (w, n) in regraded.items()]})
+    linker.flush(commit=False)
+    return JobResult(rows_in=rows_in, rows_out=rows_out, expected=bool(finals), red_reasons=red,
+                     warnings=warnings, meta={"date": d.isoformat(), "games": len(finals),
+                                              "corrections": corrections})
 
 
 main_for(__name__, "boxscores", run, __doc__, date_option=True)
