@@ -260,3 +260,11 @@ and red at 500. Note that prune itself goes red above 400 MB, so the nightly tur
 12-18 and 01-27, and 500 MB between 01-05 and 03-14. Every rate fills it before the regular season ends in mid-April.
 The biggest tables are kalshi_quotes 95 MB, book_quotes 87 MB, game_logs 50 MB and quote_history 23 MB. Not acted on
 yet; deciding what to trim is Omed's call.
+
+**D30. Empty-book quotes are dropped from the calibration fit too (Omed, 2026-12-01).** `src/models/calibration.py`
+`tradeable()` (the scoreboard uses the same function) filters the replay before `sides()`. The refit prints
+"dropped N empty-book quotes" and stores `kalshi.empty_book_dropped` in the artifact. On the 12-01 replay: 791
+dropped, card-region rows 16,396 → 16,312, and the pooled logit2 goes from b0 −0.085, b_mid 0.953, **b_dev +0.655**
+to b0 −0.004, b_mid 1.010, **b_dev −0.006**. With those rows gone, the hit-rate history gets no weight and the
+calibrated p is the market mid. The history's apparent signal came from quotes with nothing for sale.
+The card still shows 0 Kalshi legs. The scoreboard already excluded these rows (D26), so its numbers don't change.

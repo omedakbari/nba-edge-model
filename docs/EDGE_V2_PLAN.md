@@ -107,6 +107,69 @@ a check that the bootstrap resamples player-games, not rows; a check that no fut
 
 ---
 
+## Phase 1.5: database space (PROPOSAL, nothing applied; finish before 400 MB, ~Dec 18)
+
+Measured 2026-12-01, read-only. The database is **307.6 MB** (MB = 1e6 bytes, the same unit as prune).
+
+| table | total MB | heap | indexes | live rows | what it is |
+|---|---|---|---|---|---|
+| kalshi_quotes | 99.8 | 51.7 | 48.1 | 175k (~28 MB of data) | rolling: prune compacts after 2 days |
+| book_quotes | 90.8 | 42.6 | 48.2 | 106k (~21 MB of data) | rolling: prune compacts after 2 days |
+| game_logs | 51.9 | 19.9 | 31.9 | 148k | 112k of them are 2019-20 → 2024-25 copies of `nba_edge.db` |
+| quote_history | 24.5 | 20.7 | 3.8 | 96k | permanent, ~5.1k rows/day ≈ 1.3 MB/day |
+| kalshi_pick_snapshots | 3.7 | 2.1 | 1.5 | 14k | permanent, ~1.8k rows/day ≈ 0.45 MB/day |
+
+**Where the growth comes from:** permanent tables grow ~1.8 MB/day (quote_history 1.3, snapshots 0.45, current-season
+game_logs 0.06). The rest of the measured 2.2–5.5 MB/day is the two rolling tables. They reach a new high on a big
+night (11-30 compacted 13 games) and keep that space, because plain VACUUM marks space reusable but never gives it
+back. They hold ~49 MB of data in 190 MB.
+
+**a. Sportsbook rows by book.** Ingest already keeps only six books (`config.BOOK_QUOTE_BOOKS`): the consensus four
+plus Sleeper and PrizePicks. The only one outside your list is **PrizePicks**: 5.3% of book_quotes rows (~4.8 MB
+incl. its share of the indexes), 12.2k quote_history rows (~3 MB), and ~0.15 MB/day of growth. Nothing in
+worker/, src/ or dashboard/ reads PrizePicks rows. `scripts/generate_todays_picks.py` scrapes PrizePicks' own API.
+Saving: **~8 MB now, ~0.15 MB/day**. Ship: `NBA_BOOK_QUOTE_BOOKS` env override, default unchanged (OFF). Caution:
+prune deletes book_quotes rows from any book not in the list, at any age. Turning the flag on therefore deletes stored
+PrizePicks rows on the next nightly, so archive them (b) first.
+
+**b. Archive script** `scripts/db_archive.py` (Mac, read-only). It exports rows older than a cutoff to
+`data/archive/<table>/<cutoff>.parquet` (gitignored), plus a manifest with the SQL row count, the Parquet row count
+read back from disk, the primary-key set hash, the min/max dates and the file's sha256. It exits non-zero unless all
+the counts and the key hash match. Tables and cutoffs:
+- game_logs for seasons before 2025-26. The card and replay read only from the start of last season (`slate.py`
+  `h2h_since`), and training reads `nba_edge.db`.
+- quote_history and kalshi_pick_snapshots older than 21 days.
+- PrizePicks book rows.
+Needs `pyarrow` in the root requirements (it's already in the venv, 23.0.1).
+
+**c. Delete script** `scripts/db_archive_delete.py` (you run it; dry run by default, `--yes` to act). It refuses
+unless: the manifest and Parquet exist, the sha256 matches, a fresh SQL count with the same filter still equals the
+manifest count, and the key hash matches. It then deletes with exactly that filter in one transaction and prints the
+counts. It refuses outright if the archive check failed or is missing. Reclaiming the space afterwards needs
+`VACUUM FULL` on the touched tables. That takes a brief exclusive lock, so run it in a quiet window (4–10 am ET,
+no ingest). It's a Supabase command, so you run it.
+
+**d. History stays readable.** The replay's opening quotes, archived snapshots and CLV closes fall back to
+`data/archive/` Parquet when the rows are no longer in Supabase (Mac only; the cloud never runs the replay). The card
+and hit rates are unaffected by the game_logs cutoff. Training already reads `nba_edge.db`. Proof test: archive →
+delete in the test Postgres → the replay and scoreboard give identical rows.
+
+**Projected result**
+
+| step | now | growth |
+|---|---|---|
+| start | 307.6 MB | ~2.2–5.5 MB/day |
+| a. PrizePicks out | −8 MB | −0.15 MB/day |
+| b+c. game_logs before 2025-26 | −39 MB | — |
+| b+c. quote_history + snapshots > 21 days, weekly | −0 now (all < 21 days old) | −1.75 MB/day (both capped at ~3 weeks) |
+| one-time VACUUM FULL + REINDEX of the rolling tables | −40 to −60 MB (est.; partly refills on big nights) | — |
+| **total** | **~190–220 MB** | **~0.1–0.3 MB/day + rolling peaks** |
+
+Target met (under 300 MB, growth under 2 MB/day) with ~80–110 MB to spare. Without the VACUUM FULL it's still
+~260 MB. The bloat estimate is the least certain number. I'd measure it by reindexing one book_quotes index first.
+
+---
+
 ## Phase 2: Sleeper vs Kalshi disagreement (checkpoint C)
 
 **Idea:** Sleeper's main lines are set by the app and move slowly. Kalshi prices are set by traders and move
@@ -195,6 +258,7 @@ and a written verdict.
 | Phase | State | Date | Notes |
 |---|---|---|---|
 | 0 Hygiene | done (checkpoint A) | 2026-12-01 | D23 box_refresh + D23 update (no data lost since 11-25; 11-26 = no games), D24 CI. Refit 12-01: 18 slates (11-11..11-29), n_region 16,396, still yellow (< 20 slates). Merged to main 1e179c4 |
-| 1 Scoreboard | built; waiting on Omed's `--fetch` run (CLV + ledger) for checkpoint B | 2026-12-01 | D25-D29. Held out 11-18..11-29 (1,053 player-games, 11 slates): nothing beats market; card_cal Δ log loss +0.0005 [+0.0000, +0.0009]. 791 empty-book quotes excluded (D26). Suites: root 753 passed / 2 skipped (incl. 454 worker), worker 454 |
+| 1 Scoreboard | done (checkpoint B) | 2026-12-01 | D25-D30. Held out 11-18..11-29 (1,053 player-games, 11 slates): nothing beats market; card_cal Δ log loss +0.0005 [+0.0000, +0.0009]. Raw-rule legs: 386, ROI −2.5%, CLV +0.38¢ [−0.03, +0.77]. Sleeper ledger: 43 legs with a mid, card worse than market (n.s.). Empty-book quotes out of scoreboard and fit (D26, D30) |
+| 1.5 DB space | proposed, awaiting approval | 2026-12-01 | ~190–220 MB and ~0.1–0.3 MB/day if all steps are approved; nothing applied |
 | 2 Sleeper gaps | not started | | |
 | 3 Projection v2 | not started | | |

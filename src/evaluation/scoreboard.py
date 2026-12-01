@@ -82,10 +82,7 @@ def cluster_bootstrap(values, clusters, n_boot: int = N_BOOT, seed: int = SEED) 
 
 # ── rows and sources ────────────────────────────────────────────────────────
 
-def tradeable(replay: pd.DataFrame) -> pd.Series:
-    """A real two-sided quote: both asks strictly between 0 and 1. yes_ask 0 / no_ask 1 is an empty order book
-    (nothing for sale), not a price: its 'mid' of 0 is meaningless and would dominate log loss (D26)."""
-    return replay['yes_ask'].between(0, 1, inclusive='neither') & replay['no_ask'].between(0, 1, inclusive='neither')
+tradeable = C.tradeable              # empty-book quotes out (D26); one definition, shared with the fit
 
 
 def region_rows(replay: pd.DataFrame) -> pd.DataFrame:

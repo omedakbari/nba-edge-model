@@ -142,3 +142,15 @@ def test_refit_stops_if_replay_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, 'run', lambda *a, **k: type('R', (), {'returncode': 1})())
     monkeypatch.setattr(C, 'ARTIFACT', tmp_path / 'a.json')
     assert C.refit() == 1 and not (tmp_path / 'a.json').exists()
+
+
+def test_empty_book_quotes_are_dropped_from_the_fit_and_counted(capsys):
+    """yes ask 0 / no ask 1 = nothing for sale (DECISIONS.md D26): not in the fit, and the refit output says how many."""
+    r = synthetic_replay(n_per_day=100, seed=5)
+    r.loc[:24, ['yes_ask', 'no_ask', 'mid']] = [0.0, 1.0, 0.0]
+    led = pd.DataFrame(columns=['platform', 'stat', 'p', 'y', 'mid'])
+    art = C.fit_all(r, led)
+    assert art['kalshi']['empty_book_dropped'] == 25
+    assert art['kalshi']['n_region'] == len(C.card_region(C.sides(r[C.tradeable(r)])))
+    C.print_report(art)
+    assert 'dropped 25 empty-book quotes' in capsys.readouterr().out
