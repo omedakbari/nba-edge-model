@@ -32,10 +32,11 @@ values (%(sport)s, 'propline', %(book)s, %(event_id)s, %(game_id)s, %(player_key
         %(payout_multiplier)s, %(provider_ts)s, %(fetched_at)s)"""
 
 
-def parse_odds(events: list[dict], now) -> tuple[list[dict], dict]:
+def parse_odds(events: list[dict], now, books=None) -> tuple[list[dict], dict]:
     """Main-line Over/Under outcomes of pregame events for our books. Returns (quotes, counts)."""
     quotes, counts = [], {"events": 0, "events_started": 0, "no_line": 0, "no_player_id": 0, "future_ts": 0,
                           "other_line_types": 0, "other_books": 0}
+    books = config.BOOK_QUOTE_BOOKS if books is None else books
     for e in events or []:
         start = parse_ts(e.get("commence_time"))
         if start is None or start <= now:
@@ -43,7 +44,7 @@ def parse_odds(events: list[dict], now) -> tuple[list[dict], dict]:
             continue
         counts["events"] += 1
         for b in e.get("bookmakers") or []:
-            if b.get("key") not in config.BOOK_QUOTE_BOOKS:
+            if b.get("key") not in books:
                 counts["other_books"] += 1
                 continue
             for m in b.get("markets") or []:
@@ -80,9 +81,30 @@ def parse_odds(events: list[dict], now) -> tuple[list[dict], dict]:
     return quotes, counts
 
 
-def baseline() -> str:
+def baseline(books=None) -> str:
     """What this job collects. A new value starts a fresh trailing average (runner.trailing_average)."""
-    return f"books={','.join(config.BOOK_QUOTE_BOOKS)};markets={','.join(config.PROPLINE_MARKETS)}"
+    books = config.BOOK_QUOTE_BOOKS if books is None else books
+    return f"books={','.join(books)};markets={','.join(config.PROPLINE_MARKETS)}"
+
+
+def prizepicks_archived(conn) -> bool:
+    """A verified PrizePicks archive exists: the delete step wrote a green marker after checking the local and
+    iCloud copies (prop_worker.archive, DECISIONS.md D31)."""
+    return conn.execute(
+        """select 1 from job_runs where job = %s and status = 'green' and meta->>'target' = 'prizepicks'
+           limit 1""", (config.ARCHIVE_MARKER_JOB,)).fetchone() is not None
+
+
+def ingest_books(conn) -> tuple[tuple[str, ...], list[str]]:
+    """(books to request and store, warnings). NBA_DROP_PRIZEPICKS=1 drops PrizePicks only once its archive is
+    verified; before that the flag is refused with a warning and PrizePicks keeps being stored."""
+    books = config.BOOK_QUOTE_BOOKS
+    if not config.DROP_PRIZEPICKS:
+        return books, []
+    if not prizepicks_archived(conn):
+        return books, ["NBA_DROP_PRIZEPICKS=1 refused: no verified PrizePicks archive yet (run "
+                       "`prop_worker.archive export prizepicks`, then `delete --confirm`); still storing PrizePicks"]
+    return tuple(b for b in books if b != "prizepicks"), []
 
 
 def run(ctx: Context) -> JobResult:
@@ -93,9 +115,10 @@ def run(ctx: Context) -> JobResult:
         """select count(*) from games where sport = %s and game_date = %s and start_time > %s
            and status = 'scheduled'""", (config.SPORT, ctx.slate, ctx.now)).fetchone()[0]
 
+    books, book_warnings = ingest_books(ctx.conn)
     r = ctx.session.get(f"{config.PROPLINE_API}/sports/{config.PROPLINE_SPORT}/odds",
                         params={"markets": ",".join(config.PROPLINE_MARKETS),
-                                "bookmakers": ",".join(config.BOOK_QUOTE_BOOKS)},
+                                "bookmakers": ",".join(books)},
                         headers={"X-API-Key": key})
     r.raise_for_status()
     headers = getattr(r, "headers", {}) or {}
@@ -103,7 +126,7 @@ def run(ctx: Context) -> JobResult:
     events = r.json()
     if not isinstance(events, list):
         raise ValueError("PropLine odds response is not a list of events")
-    quotes, counts = parse_odds(events, ctx.now)
+    quotes, counts = parse_odds(events, ctx.now, books)
 
     # events -> games (ET date + home team), and remember PropLine's id on the game
     game_for: dict[str, int | None] = {}
@@ -138,7 +161,7 @@ def run(ctx: Context) -> JobResult:
         new_quotes = max(cur.rowcount or 0, 0)
     linker.flush(commit=False)
 
-    warnings = []
+    warnings = list(book_warnings)
     if remaining is not None and int(remaining) < config.PROPLINE_QUOTA_WARN:
         warnings.append(f"PropLine quota low: {remaining} requests left today")
     if counts["future_ts"]:
@@ -148,7 +171,7 @@ def run(ctx: Context) -> JobResult:
     no_game = sum(1 for v in game_for.values() if v is None)
     if no_game:
         warnings.append(f"{no_game} PropLine event(s) not matched to a game")
-    return JobResult(rows_in=len(quotes), rows_out=len(quotes), expected=ctx.in_posting_window(), baseline=baseline(),
+    return JobResult(rows_in=len(quotes), rows_out=len(quotes), expected=ctx.in_posting_window(), baseline=baseline(books),
                      units=counts["events"] or None, warnings=warnings, volume_rule="warn",
                      meta={**counts, "quotes_new": new_quotes, "quota_remaining": remaining,
                            "unresolved_players": unresolved, "events_unmatched": no_game,

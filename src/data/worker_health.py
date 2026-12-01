@@ -22,6 +22,7 @@ STALE_H = {'injuries': 2, 'kalshi': 2, 'propline': 2, 'schedule': 6, 'rosters': 
 # normal, so their staleness is only checked from ACTIVE_FROM_ET to midnight ET (2026-11-25: false yellows at 2 am PT).
 INTRADAY = {'injuries', 'kalshi', 'propline', 'schedule'}
 ACTIVE_FROM_ET = 13
+NOT_JOBS = {'db_archive'}       # job_runs rows written by prop_worker.archive (worker config.ARCHIVE_MARKER_JOB)
 LEVEL = {'green': 'green', 'ok': 'green', 'red': 'red', 'failed': 'red', 'error': 'red',
          'yellow': 'yellow', 'warn': 'yellow', 'warning': 'yellow'}
 
@@ -43,6 +44,8 @@ def summarize(rows, now: datetime | None = None) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     jobs = []
     for job, status, started, n_in, n_out, red, warns, err in rows:
+        if job in NOT_JOBS:
+            continue                                           # an archive marker, not a scheduled job
         age_h = (now - started).total_seconds() / 3600 if started else None
         level = LEVEL.get((status or '').lower(), 'yellow')
         reasons = _reasons(red, warns, err)
@@ -57,6 +60,47 @@ def summarize(rows, now: datetime | None = None) -> list[dict]:
                      'age_h': round(age_h, 1) if age_h is not None else None, 'rows_in': n_in,
                      'rows_out': n_out, 'reasons': reasons, 'level': level})
     return sorted(jobs, key=lambda j: ({'red': 0, 'yellow': 1, 'green': 2}[j['level']], j['job']))
+
+
+# Database size (Supabase free tier): prune logs the size after every nightly in job_runs.meta.db_mb (MB = 1e6 bytes).
+DB_CAP_MB = 500
+DB_YELLOW_MB = 400            # health tile yellow from here (prune itself goes red above 400: worker PRUNE_RED_MB)
+DB_TREND_DAYS = 14
+
+
+def project_db(points, cap: float = DB_CAP_MB, yellow: float = DB_YELLOW_MB) -> dict | None:
+    """points: [(datetime, mb)] from prune runs. Latest size, growth (least squares over the newest reading per
+    day), and the dates the trend reaches `yellow` and `cap`. None without data; no dates when not growing."""
+    per_day = {}
+    for t, mb in sorted(points, key=lambda x: x[0]):
+        if mb is not None:
+            per_day[t.date()] = (t, float(mb))
+    if not per_day:
+        return None
+    pts = sorted(per_day.values())
+    t_last, mb_last = pts[-1]
+    out = {'mb': round(mb_last, 1), 'at': t_last.isoformat(), 'cap_mb': cap, 'yellow_mb': yellow,
+           'mb_per_day': None, 'yellow_on': None, 'full_on': None, 'days': len(pts)}
+    if len(pts) >= 3:
+        import numpy as np
+        x = np.array([(t - pts[0][0]).total_seconds() / 86400 for t, _ in pts])
+        y = np.array([mb for _, mb in pts])
+        slope = float(np.polyfit(x, y, 1)[0])
+        out['mb_per_day'] = round(slope, 2)
+        if slope > 0:
+            from datetime import timedelta
+            for key, level in (('yellow_on', yellow), ('full_on', cap)):
+                if mb_last < level:
+                    out[key] = (t_last + timedelta(days=(level - mb_last) / slope)).date().isoformat()
+    return out
+
+
+def db_size(conn) -> dict | None:
+    rows = conn.execute(
+        """select started_at, (meta->>'db_mb')::float from job_runs
+           where sport = 'nba' and job = 'prune' and meta ? 'db_mb' and coalesce((meta->>'dry_run')::boolean, false) = false
+             and started_at > now() - make_interval(days => %s) order by started_at""", (DB_TREND_DAYS,)).fetchall()
+    return project_db(rows)
 
 
 def job_status(conn=None, now: datetime | None = None) -> dict:
@@ -79,7 +123,12 @@ def job_status(conn=None, now: datetime | None = None) -> dict:
         for j in jobs:
             t = last_green.get(j['job'])
             j['last_green'] = t.isoformat() if t else None
-        return {'ok': True, 'error': None, 'jobs': jobs}
+        try:
+            db = db_size(conn)
+        except Exception:  # noqa: BLE001 — a size readout must never hide the job tiles
+            conn.rollback()
+            db = None
+        return {'ok': True, 'error': None, 'jobs': jobs, 'db': db}
     except Exception as exc:  # noqa: BLE001 — health must degrade to "unknown", never crash the page
         msg = f'{type(exc).__name__}'
         try:

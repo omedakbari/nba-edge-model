@@ -9,6 +9,7 @@ python-dotenv>=1.0.0    # Load .env files for API keys
 # === Data Processing ===
 pandas>=2.1.0           # DataFrames, data manipulation
 numpy>=1.25.0           # Numerical computing
+pyarrow>=15.0           # Parquet archive of rows moved out of Supabase (worker/prop_worker/archive.py)
 
 # === Database ===
 # SQLite is built into Python — no extra install needed

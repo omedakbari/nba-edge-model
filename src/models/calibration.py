@@ -52,6 +52,12 @@ EPS = 1e-4
 
 # ── data ────────────────────────────────────────────────────────────────────
 
+def tradeable(replay: pd.DataFrame) -> pd.Series:
+    """A real two-sided quote: both asks strictly between 0 and 1. yes_ask 0 / no_ask 1 is an empty order book
+    (nothing for sale), not a price; its 'mid' of 0 is meaningless (DECISIONS.md D26). Fit and scoreboard drop it."""
+    return replay['yes_ask'].between(0, 1, inclusive='neither') & replay['no_ask'].between(0, 1, inclusive='neither')
+
+
 def sides(replay: pd.DataFrame) -> pd.DataFrame:
     """One row per (strike, side) with the card's raw p, price, market mid, outcome and selection flag."""
     out = []
@@ -283,6 +289,9 @@ def _p_raw_from_note(note):
 # ── fit / save ──────────────────────────────────────────────────────────────
 
 def fit_all(replay: pd.DataFrame, ledger: pd.DataFrame) -> dict:
+    ok = tradeable(replay)
+    empty_book = int((~ok).sum())
+    replay = replay[ok]
     a = sides(replay)
     region = card_region(a)
     fit_part = region[region['date'] < TEST_FROM]
@@ -295,6 +304,7 @@ def fit_all(replay: pd.DataFrame, ledger: pd.DataFrame) -> dict:
         'fit_date': datetime.now(timezone.utc).isoformat(timespec='seconds'),
         'kalshi': {'maps': shipped, 'source': 'replay (worker/prop_worker/replay.py), card region only',
                    'dates': [dates[0], dates[-1]], 'n_region': int(len(region)), 'n_slates': int(len(dates)),
+                   'empty_book_dropped': empty_book,
                    'n_players_games': int(replay.groupby(['game_id', 'player_id']).ngroups),
                    'time_split': {'fit': [dates[0], max(d for d in dates if d < TEST_FROM)],
                                   'test': [TEST_FROM, dates[-1]], 'n_fit': int(len(fit_part)),
@@ -352,6 +362,8 @@ def print_report(art: dict) -> None:
           f"({k.get('n_slates', '?')} slates) "
           f"(card region n={k['n_region']}, {k['n_players_games']} player-games); "
           f"time split fit {k['time_split']['fit']} test {k['time_split']['test']}")
+    if 'empty_book_dropped' in k:
+        print(f"  dropped {k['empty_book_dropped']} empty-book quotes (yes ask 0 / no ask 1: nothing for sale; D26)")
     for s, m in k['maps'].items():
         coef = f" b0={m['b0']:+.3f} b_mid={m['b_mid']:.3f} b_dev={m['b_dev']:+.3f}" if m['method'] == 'logit2' else ''
         print(f"  kalshi {s:8s} {m['method']:9s} n={m['n']}{coef}")
