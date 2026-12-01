@@ -54,3 +54,14 @@ def pg(pg_admin_url):
         conn.close()
         with psycopg.connect(pg_admin_url, autocommit=True) as admin:
             admin.execute(f'drop database if exists "{name}" with (force)')
+
+
+@pytest.fixture(autouse=True)
+def _private_archive_dirs(tmp_path, monkeypatch):
+    """Tests never read or write the real data/archive/ or iCloud Drive (prop_worker.archive)."""
+    from prop_worker import archive, config
+
+    monkeypatch.setattr(config, "ARCHIVE_DIR", tmp_path / "archive")
+    monkeypatch.setattr(archive, "ICLOUD_DIR", tmp_path / "icloud" / "nba-edge-archive")
+    (tmp_path / "icloud").mkdir()
+    archive._CACHE.clear()

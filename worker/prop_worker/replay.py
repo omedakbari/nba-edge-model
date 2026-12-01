@@ -85,17 +85,51 @@ def intraday_quotes(conn, gids: list[int], pick: datetime) -> list[tuple]:
     return [r[1:8] for r in pick_time_rows(conn, gids, pick)]
 
 
+def _with_archive(sql_rows: list[tuple], archived: list[tuple]) -> list[tuple]:
+    """Supabase rows plus rows moved to the local Parquet archive (prop_worker.archive), one per
+    (game, player, stat, line); Supabase wins when both still exist (archived but not yet deleted)."""
+    have = {(r[0], r[1], r[2], float(r[3])) for r in sql_rows}
+    out = list(sql_rows)
+    for r in archived:
+        k = (r[0], r[1], r[2], float(r[3]))
+        if k not in have:
+            have.add(k)
+            out.append(r)
+    return out
+
+
+def _archive(table: str) -> list[dict]:
+    from .archive import archive_rows
+    return archive_rows(table)
+
+
 def archived_quotes(conn, gids: list[int]) -> list[tuple]:
-    """Same shape from kalshi_pick_snapshots (sql/011), if the table exists."""
+    """Same shape from kalshi_pick_snapshots (sql/011), if the table exists, plus its local archive."""
+    g = set(gids)
+    arch = [(r["game_id"], r["player_id"], r["stat"], r["line"], r["yes_ask"], r["no_ask"], r["fetched_at"])
+            for r in _archive("kalshi_pick_snapshots") if r["game_id"] in g]
     if conn.execute("select to_regclass('public.kalshi_pick_snapshots')").fetchone()[0] is None:
-        return []
-    return conn.execute(
+        return _with_archive([], arch)
+    return _with_archive(conn.execute(
         """select game_id, player_id, stat, line, yes_ask, no_ask, fetched_at from kalshi_pick_snapshots
-           where sport = %s and game_id = any(%s)""", (config.SPORT, gids)).fetchall()
+           where sport = %s and game_id = any(%s)""", (config.SPORT, gids)).fetchall(), arch)
+
+
+def _kalshi_history_archive(gids) -> list[dict]:
+    g = set(gids)
+    return [r for r in _archive("quote_history") if r["venue"] == "kalshi" and r["game_id"] in g
+            and r["player_id"] is not None and r["line"] is not None and r["stat"] in STATS]
 
 
 def opening_quotes(conn, gids: list[int], pick: datetime) -> list[tuple]:
-    """Same shape from quote_history: the opening quote, only when it was first seen at/before pick."""
+    """Same shape from quote_history: the opening quote, only when it was first seen at/before pick.
+    Includes the local archive of quote_history (rows deleted from Supabase after archiving)."""
+    arch = [(r["game_id"], r["player_id"], r["stat"], r["line"], r["open_over"], r["open_under"], r["opened_at"])
+            for r in _kalshi_history_archive(gids) if r["opened_at"] is not None and r["opened_at"] <= pick]
+    return _with_archive(_opening_sql(conn, gids, pick), arch)
+
+
+def _opening_sql(conn, gids: list[int], pick: datetime) -> list[tuple]:
     return conn.execute(
         """select game_id, player_id, stat, line, open_over, open_under, opened_at from quote_history
            where sport = %s and venue = 'kalshi' and game_id = any(%s) and player_id is not null
@@ -204,20 +238,22 @@ CLOSE_HISTORY_SQL = """
       and h.line is not null and h.stat = any(%(stats)s) and h.closed_at <= g.start_time"""
 
 
-def closing_quotes(conn, gids: list[int]) -> list[tuple]:
+def closing_quotes(conn, gids: list[int], tips: dict | None = None) -> list[tuple]:
     """(game_id, player_id, stat, line, yes_ask, no_ask, closed_at, src): last price at or before each game's
-    tip. Live kalshi_quotes win over compacted quote_history for the same strike."""
+    tip. Live kalshi_quotes win over compacted quote_history, which wins over its local archive."""
     params = {"s": config.SPORT, "g": gids, "stats": list(STATS)}
     live = [(*r, "intraday") for r in conn.execute(CLOSE_INTRADAY_SQL, params).fetchall()]
-    have = {r[:4] for r in live}
-    hist = [(*r, "history") for r in conn.execute(CLOSE_HISTORY_SQL, params).fetchall() if r[:4] not in have]
-    return live + hist
+    hist = [(*r, "history") for r in conn.execute(CLOSE_HISTORY_SQL, params).fetchall()]
+    arch = [(r["game_id"], r["player_id"], r["stat"], r["line"], r["close_over"], r["close_under"], r["closed_at"],
+             "archive") for r in _kalshi_history_archive(gids)
+            if tips and r["closed_at"] is not None and tips.get(r["game_id"]) and r["closed_at"] <= tips[r["game_id"]]]
+    return _with_archive(_with_archive(live, hist), arch)
 
 
 def build_close(conn, since: date, until: date) -> list[dict]:
     out = []
     for d, s in sorted(slates(conn, since, until).items()):
-        for gid, pid, stat, line, ya, na, at, src in closing_quotes(conn, list(s["games"])):
+        for gid, pid, stat, line, ya, na, at, src in closing_quotes(conn, list(s["games"]), s["games"]):
             out.append({"game_id": gid, "player_id": pid, "stat": stat, "line": _f(line), "close_yes_ask": _f(ya),
                         "close_no_ask": _f(na), "closed_at": at.isoformat() if at else None, "close_src": src})
     return out

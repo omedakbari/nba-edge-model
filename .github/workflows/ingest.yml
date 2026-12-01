@@ -71,6 +71,9 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           JOBS: ${{ inputs.jobs }}
           IGNORE_WINDOW: ${{ inputs.ignore_window }}
+          # Phase 1.5 (DECISIONS.md D31): repo variable, unset = off. Refused by the worker until a verified
+          # PrizePicks archive exists.
+          NBA_DROP_PRIZEPICKS: ${{ vars.NBA_DROP_PRIZEPICKS }}
         run: |
           args=()
           [ -n "$JOBS" ] && args+=(--jobs "$JOBS")

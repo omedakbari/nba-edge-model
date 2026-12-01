@@ -103,3 +103,12 @@ def test_db_projection_least_squares():
     assert project_db([]) is None
     flat = project_db([(t0 + timedelta(days=i), 300) for i in range(4)])
     assert flat['mb_per_day'] == pytest.approx(0) and flat['full_on'] is None
+
+
+def test_archive_markers_are_not_shown_as_jobs():
+    from datetime import datetime, timezone
+    from src.data.worker_health import summarize
+    now = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
+    rows = [('db_archive', 'green', datetime(2026, 12, 1, tzinfo=timezone.utc), 10, 10, None, None, None),
+            ('kalshi', 'green', now, 1, 1, None, None, None)]
+    assert [j['job'] for j in summarize(rows, now)] == ['kalshi']

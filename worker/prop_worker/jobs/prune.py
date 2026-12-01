@@ -15,7 +15,8 @@ Rule (approved 2026-11-11):
      Settled Kalshi market metadata (kalshi_markets) is deleted once none of its quotes remain
      (ticker, series, line, player and game live on in quote_history).
   4. Rows a pick references (picks.book_quote_id / kalshi_quote_id) are never deleted, by any step.
-  5. job_runs rows older than config.JOB_RUNS_KEEP_DAYS (45) are deleted.
+  5. job_runs rows older than config.JOB_RUNS_KEEP_DAYS (45) are deleted, except archive markers
+     (config.ARCHIVE_MARKER_JOB: the record that an archive was verified before rows were deleted).
   6. VACUUM, then REINDEX quote_history (random 16-byte keys leave its primary key half empty;
      rebuilding packs it). Both use a 30 s lock timeout and are skipped, not failed, if busy.
 opening = first stored price per side; closing = last price stored at or before tip-off. Quotes not
@@ -209,8 +210,8 @@ def prune(conn, now, measure: bool = False) -> dict:
         (config.SPORT,)).rowcount
     # 5. old job_runs
     deleted_runs = conn.execute(
-        "delete from job_runs where sport = %s and started_at < %s and status <> 'running'",
-        (config.SPORT, now - timedelta(days=config.JOB_RUNS_KEEP_DAYS))).rowcount
+        "delete from job_runs where sport = %s and started_at < %s and status <> 'running' and job <> %s",
+        (config.SPORT, now - timedelta(days=config.JOB_RUNS_KEEP_DAYS), config.ARCHIVE_MARKER_JOB)).rowcount
 
     settled_unused = conn.execute("select count(*) from prune_book where unused").fetchone()[0]
     tickers = conn.execute("select count(distinct ticker) from prune_kalshi").fetchone()[0]

@@ -107,7 +107,7 @@ a check that the bootstrap resamples player-games, not rows; a check that no fut
 
 ---
 
-## Phase 1.5: database space (PROPOSAL, nothing applied; finish before 400 MB, ~Dec 18)
+## Phase 1.5: database space (built 2026-12-01: D31-D33; finish before 400 MB, ~Dec 18)
 
 Measured 2026-12-01, read-only. The database is **307.6 MB** (MB = 1e6 bytes, the same unit as prune).
 
@@ -259,6 +259,6 @@ and a written verdict.
 |---|---|---|---|
 | 0 Hygiene | done (checkpoint A) | 2026-12-01 | D23 box_refresh + D23 update (no data lost since 11-25; 11-26 = no games), D24 CI. Refit 12-01: 18 slates (11-11..11-29), n_region 16,396, still yellow (< 20 slates). Merged to main 1e179c4 |
 | 1 Scoreboard | done (checkpoint B) | 2026-12-01 | D25-D30. Held out 11-18..11-29 (1,053 player-games, 11 slates): nothing beats market; card_cal Δ log loss +0.0005 [+0.0000, +0.0009]. Raw-rule legs: 386, ROI −2.5%, CLV +0.38¢ [−0.03, +0.77]. Sleeper ledger: 43 legs with a mid, card worse than market (n.s.). Empty-book quotes out of scoreboard and fit (D26, D30) |
-| 1.5 DB space | proposed, awaiting approval | 2026-12-01 | ~190–220 MB and ~0.1–0.3 MB/day if all steps are approved; nothing applied |
+| 1.5 DB space | built (checkpoint B.5); Omed runs the archive/delete/vacuum steps | 2026-12-01 | D31-D33. Preview: PrizePicks 12,033 rows, game_logs 2019-25 111,960 rows (~39 MB); quote_history/snapshots age out from 12-02 (weekly). Expected ~205-225 MB after VACUUM FULL. Suites: root 776 passed / 2 skipped (incl. 475 worker), worker 475 |
 | 2 Sleeper gaps | not started | | |
 | 3 Projection v2 | not started | | |

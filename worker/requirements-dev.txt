@@ -6,6 +6,8 @@
 # Same lower bounds as the root requirements.txt. DECISIONS.md D24.
 numpy>=1.25.0
 pandas>=2.1.0
+# prop_worker.archive writes and reads the Parquet archive (Mac only; the cloud jobs never import it). DECISIONS.md D31.
+pyarrow>=15.0
 # pgserver bundles a throwaway Postgres so the database tests run on the Mac without Docker. CI installs it too
 # but uses its Postgres service container via TEST_DATABASE_URL, which conftest.py checks first.
 pgserver>=0.1.4

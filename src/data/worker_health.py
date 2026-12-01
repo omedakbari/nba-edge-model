@@ -22,6 +22,7 @@ STALE_H = {'injuries': 2, 'kalshi': 2, 'propline': 2, 'schedule': 6, 'rosters': 
 # normal, so their staleness is only checked from ACTIVE_FROM_ET to midnight ET (2026-11-25: false yellows at 2 am PT).
 INTRADAY = {'injuries', 'kalshi', 'propline', 'schedule'}
 ACTIVE_FROM_ET = 13
+NOT_JOBS = {'db_archive'}       # job_runs rows written by prop_worker.archive (worker config.ARCHIVE_MARKER_JOB)
 LEVEL = {'green': 'green', 'ok': 'green', 'red': 'red', 'failed': 'red', 'error': 'red',
          'yellow': 'yellow', 'warn': 'yellow', 'warning': 'yellow'}
 
@@ -43,6 +44,8 @@ def summarize(rows, now: datetime | None = None) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     jobs = []
     for job, status, started, n_in, n_out, red, warns, err in rows:
+        if job in NOT_JOBS:
+            continue                                           # an archive marker, not a scheduled job
         age_h = (now - started).total_seconds() / 3600 if started else None
         level = LEVEL.get((status or '').lower(), 'yellow')
         reasons = _reasons(red, warns, err)

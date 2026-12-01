@@ -268,3 +268,39 @@ dropped, card-region rows 16,396 → 16,312, and the pooled logit2 goes from b0 
 to b0 −0.004, b_mid 1.010, **b_dev −0.006**. With those rows gone, the hit-rate history gets no weight and the
 calibrated p is the market mid. The history's apparent signal came from quotes with nothing for sale.
 The card still shows 0 Kalshi legs. The scoreboard already excluded these rows (D26), so its numbers don't change.
+
+## Edge v2, Phase 1.5: database space (2026-12-01)
+
+**D31. PrizePicks: archive and verify first, then the flag.** `NBA_DROP_PRIZEPICKS=1` (repo variable, passed by
+`ingest.yml`; unset = off) makes propline stop requesting and storing PrizePicks. It's **refused** (PrizePicks
+still stored, with a run warning) until a green `job_runs` marker with job `db_archive`, target `prizepicks` exists.
+Only `prop_worker.archive delete --confirm` writes that marker, after the local and iCloud copies check out. Prune
+never deletes markers. The flag itself deletes nothing: PrizePicks stays in `BOOK_QUOTE_BOOKS` for prune, so rows
+stored before the flag took effect are compacted into quote_history as usual and archived later by the weekly
+`quote_history` run. Nothing in worker/, src/ or dashboard/ reads PrizePicks rows. (`scripts/generate_todays_picks.py`
+scrapes PrizePicks' own API.)
+
+**D32. Archive, then delete, with two verified copies.** `worker/prop_worker/archive.py`.
+- **export** is read-only: one REPEATABLE READ snapshot written to `data/archive/<target>/<stamp>/<table>.parquet`
+  (gitignored) plus `manifest.json`. The manifest records the SQL count, the Parquet count read back, a primary-key
+  hash, a content hash of every row, the date range, the row-data MB and the sha256. Only after that check passes is
+  the run copied to iCloud Drive (`~/Library/Mobile Documents/com~apple~CloudDocs/nba-edge-archive/`) and the copy's
+  sha256, row count and key hash checked.
+- **delete** is a dry run by default (table, rows, date range, MB). It refuses unless both copies check out and
+  Supabase still has exactly the archived rows (count and content hash). `--confirm` deletes exactly the archived
+  keys in one transaction, rolled back unless the deleted count equals the archived count, then writes the marker.
+- **Targets:** `prizepicks` = quote_history PrizePicks rows closed more than 3 days ago. `quote_history` and
+  `snapshots` = older than 21 days (weekly). `game_logs` = seasons before last season (before 2025-10-01): the card
+  (`slate.py` h2h_since) and the replay read only from last season on, and training reads `data/nba_edge.db`.
+- **History stays readable:** the replay reads opening prices, pick-time snapshots and closing prices back from the
+  archive (Supabase wins while both exist). A test archives and deletes every quote row and gets identical replay
+  rows.
+- **Preview on 12-01 (read-only):** prizepicks 12,033 rows (2.5 MB of row data); game_logs 111,960 rows from
+  2019-10-22 to 2025-06-22 (14.3 MB of row data, ~39 MB with indexes); quote_history and snapshots 0 rows (the
+  oldest Kalshi history is 11-11, so the 21-day windows start filling from 12-02).
+
+**D33. VACUUM FULL as a guarded script.** `prop_worker.archive vacuum`, through the project connection. It's a dry
+run by default. It refuses outside 04:00–10:00 ET, while any worker job has been `running` in the last hour, and for
+any table whose rewrite (a full new copy before the old one is dropped) wouldn't fit in the quota's free space with a
+20 MB margin. Only the five big tables are allowed. Each table gets a 30 s lock timeout and a 15 min statement
+timeout.

@@ -46,6 +46,13 @@ PROPLINE_MARKETS = {"player_points": "pts", "player_rebounds": "reb", "player_as
 # Dropped: fanatics, betrivers, hardrock (retail books that copy the same lines) and underdog
 # (pick'em you haven't bet). Adding a book back only affects new rows.
 BOOK_QUOTE_BOOKS = ("draftkings", "fanduel", "betmgm", "pinnacle", "prizepicks", "sleeper")
+# Phase 1.5 (DECISIONS.md D31): NBA_DROP_PRIZEPICKS=1 stops propline ingest storing PrizePicks. OFF by default, and
+# it only takes effect once a verified PrizePicks archive exists (a green 'db_archive' job_runs marker, written by
+# `prop_worker.archive delete --confirm` after the local and iCloud copies check out); until then the flag is ignored
+# with a warning. Prune keeps treating PrizePicks as a stored book, so turning the flag on never deletes rows.
+DROP_PRIZEPICKS = os.getenv("NBA_DROP_PRIZEPICKS", "") == "1"
+ARCHIVE_MARKER_JOB = "db_archive"                 # job_runs rows written by the archive delete step; never pruned
+ARCHIVE_DIR = Path(os.getenv("NBA_ARCHIVE_DIR") or Path(__file__).resolve().parents[2] / "data" / "archive")
 PROPLINE_QUOTA_WARN = 100          # warn when fewer requests than this are left today
 
 # Storage (prune job). Kalshi game spread/total ladders keep ONE strike per game and series in
