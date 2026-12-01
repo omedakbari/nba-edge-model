@@ -172,3 +172,31 @@ spelled out under the grid. Worker job data is cached 5 min.
 **D22. Player Lookup reads the local `data/nba_edge.db`** (refreshed by the daily run; the as-of date is
 shown) for the season log, plus today's card JSON for props, ladders and injury status. The old 2024-25 view
 sits behind the "2024-25 test set" toggle.
+
+## Edge v2, Phase 0: back to green (2026-12-01)
+
+**D23. The nightly re-downloads last night's box scores before validate (`box_refresh`).** Nightly run 46533563021
+(2026-11-30) went red: validate on 11-29 found Mike Conley ast ESPN 1 vs PropLine 0 and Mohamed Diawara blk ESPN 0 vs
+PropLine 1. It wasn't a code crash. Our ESPN rows were the first copy, stored soon after each game. ESPN's own box
+score, checked on 11-30, already showed 0 and 1, the same as PropLine. So ESPN had posted stat corrections that
+we never picked up. The recheck queue (D-validate, migration 010) only fixes a sampled mismatch a night later, after
+the red has already fired. It also never touches the players outside the 10-player sample. The fix is a new
+nightly-only job `box_refresh` (`worker/prop_worker/jobs/boxscores.py` `refresh_run`), ordered after `boxscores` and
+before `validate`. It re-downloads every one of last night's ESPN finals (the same date validate checks, about 10
+requests), writes every value that changed and regrades the bets that depend on it (`bets.regrade`). Each
+correction is a warning naming the player, the change and any bet that flipped. Open validate rechecks for a
+corrected cell are settled so they aren't reported twice. Rows from nba_edge_db are never overwritten. A game that
+fails the points-sum check is left as it was and goes red. Ingest is unchanged. Rejected: re-fetching only the
+sampled mismatches inside validate, because stale stats for every other player would still feed hit rates and grading.
+Tests: `worker/tests/test_box_refresh.py`.
+Data loss: in that run `pick_snapshots` (3,911 rows) ran before `prune`, and the runner carries on after a red
+job, so nothing was lost in it. The check for every slate since 11-25 is in the Phase 0 report.
+
+**D24. Worker CI installs `requirements-dev.txt`.** Since `ed54a2f`, two tests in `worker/tests/test_calibration_apply.py`
+import `src.models.calibration`, which imports numpy **and** pandas at the top. CI installed only
+`worker/requirements.txt`, so they failed with ModuleNotFoundError. numpy and pandas are added to
+`worker/requirements-dev.txt` (same lower bounds as the root requirements), not to `requirements.txt`, whose hash keys
+the ingest and nightly venv caches. `.github/workflows/tests.yml` installs the dev file, its pip cache keys on both
+files, and it also triggers on `src/models/calibration.py` and `config/**`, which those tests depend on. pgserver
+comes along with the dev file. It's unused in CI, because conftest prefers TEST_DATABASE_URL. Proof: a fresh Python 3.12
+venv with only `requirements-dev.txt` passes all 451 worker tests.
