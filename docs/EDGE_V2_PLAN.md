@@ -260,6 +260,22 @@ and a written verdict.
 
 ---
 
+## Backlog (not built)
+
+- **Validate "disputed stat" rule (low priority; proposed in the Phase 2 review, 2026-12-01).** Today any headline-stat
+  disagreement between ESPN and PropLine turns validate (and the nightly) red. Proposal:
+  1. **On the night:** after `box_refresh`, a disagreement is YELLOW, not red, when there are ≤ 2 disagreements, each
+     is one stat off by 1, minutes agree, the player is found in both sources, and it can't change a bet. That means
+     no ledger bet or card leg on that player/date/affected stat, or one whose graded result is the same under
+     either source's number. Everything else stays red as today.
+  2. **Next night:** the recheck runs as today. If ESPN changed, save it and regrade (a warning). If not, mark the cell
+     *disputed*. On the Mac, `validate --against nba_edge_db` (NBA.com) can break the tie.
+  3. **Close or escalate:** a disputed cell closes automatically after 3 nights if no bet depends on it. It turns red
+     if a bet later depends on it, or if more than ~5 disputes open in 7 days (a feed problem, not noise).
+  4. **Show it:** the Game logs health tile lists open disputes.
+
+---
+
 ## Status (Claude Code updates this at every checkpoint)
 
 | Phase | State | Date | Notes |
@@ -268,4 +284,4 @@ and a written verdict.
 | 1 Scoreboard | done (checkpoint B) | 2026-12-01 | D25-D30. Held out 11-18..11-29 (1,053 player-games, 11 slates): nothing beats market; card_cal Δ log loss +0.0005 [+0.0000, +0.0009]. Raw-rule legs: 386, ROI −2.5%, CLV +0.38¢ [−0.03, +0.77]. Sleeper ledger: 43 legs with a mid, card worse than market (n.s.). Empty-book quotes out of scoreboard and fit (D26, D30) |
 | 1.5 DB space | built (checkpoint B.5); Omed runs the archive/delete/vacuum steps | 2026-12-01 | D31-D33. Preview: PrizePicks 12,033 rows, game_logs 2019-25 111,960 rows (~39 MB); quote_history/snapshots age out from 12-02 (weekly). Expected ~205-225 MB after VACUUM FULL. Suites: root 776 passed / 2 skipped (incl. 475 worker), worker 475 |
 | 2 Sleeper gaps | built (checkpoint C); first backtest RETRACTED in review | 2026-12-01 | D34-D36 + D35 update. Breakeven = per-pick Sleeper price. The opening-price backtest (41 legs, +0.141) was an artifact: Sleeper repriced all 41 before tip, 38 against us. Valid backtest = 642 sides on 2 slates of real pick-time prices: 0 legs at gap >= 2c; Kalshi vs Sleeper no-vig Δ LL −0.0013 [−0.0030, +0.0004] (n.s.). Evidence must come from the forward archive (`sleeper_snapshots`, OFF until migration 012 + NBA_SLEEPER_SNAPSHOTS=1). Suites: root 798 passed / 2 skipped (incl. 493 worker), worker 493 |
-| 3 Projection v2 | not started | | |
+| 3 Projection v2 | built (checkpoint D); display-only, gate refused | 2026-12-01 | D37-D40. Minutes MAE 4.64 vs L10 5.36 (2026-27). Scoreboard rows: proj +0.0067, proj_mkt +0.0006 [−0.0016, +0.0028] (no). All strikes incl. DNP (Kalshi settles DNP = NO): anchored −0.0067 [pg −0.0099, −0.0038; slate −0.0124, −0.0021], c 0.57; but the projection beyond availability −0.0022 [−0.0046, +0.0003] (n.s.). Follow-up: move scoreboard + calibration to the DNP-inclusive replay. Suites: root 816 passed / 2 skipped (incl. 494 worker), worker 494 |

@@ -662,7 +662,8 @@ def _props_tab(the_card: dict, legs: list[dict], mpicks: list[dict]) -> None:
     st.subheader("Research card")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import board_view
-    projections = board_view.fair_projections(slate_today().isoformat())
+    v2 = board_view.v2_projections(slate_today().isoformat())
+    projections = v2 or board_view.fair_projections(slate_today().isoformat())
     df = board_view.board_frame(legs, projections)
 
     c1, c2, c3, c4 = st.columns([2, 2, 2, 3])
@@ -681,8 +682,9 @@ def _props_tab(the_card: dict, legs: list[dict], mpicks: list[dict]) -> None:
 
     st.dataframe(df, hide_index=True, width="stretch", height=min(38 + 35 * len(df), 720), column_config={
         "Player": st.column_config.TextColumn(width=140),
-        "Projection": st.column_config.NumberColumn(format="%.1f", help="ML model projection from the fair board "
-                                                    "(only props with a fresh sportsbook line; blank otherwise)"),
+        "Projection": st.column_config.NumberColumn(format="%.1f", help=(
+            "Projection v2 mean (minutes x per-minute rate, display-only; Calibration page -> Scoreboard)" if v2 else
+            "ML model projection from the fair board (only props with a fresh sportsbook line; blank otherwise)")),
         "P raw": st.column_config.NumberColumn(format="%.2f", help="The card formula before calibration"),
         "P calibrated": st.column_config.ProgressColumn(format="%.2f", min_value=0.5, max_value=1.0,
                                                         help="What the card rules use (Calibration page)"),
@@ -693,7 +695,11 @@ def _props_tab(the_card: dict, legs: list[dict], mpicks: list[dict]) -> None:
     })
     st.download_button("Download board (CSV)", df.to_csv(index=False).encode(), file_name=f"board_{slate_today()}.csv",
                        mime="text/csv")
-    if projections and df["Projection"].isna().any():
+    if v2:
+        st.caption(f"Projection = projection v2 mean for {int(df['Projection'].notna().sum())} of {len(df)} legs "
+                   "(display-only: it hasn't passed the scoreboard rule, so the card doesn't use it). Per-strike "
+                   "probabilities: data/projections/<date>.json.")
+    elif projections and df["Projection"].isna().any():
         st.caption(f"Projection shown for {int(df['Projection'].notna().sum())} of {len(df)} legs: the ML model "
                    "only projects props that have a fresh sportsbook line (fair board).")
     elif not projections:

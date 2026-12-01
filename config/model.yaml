@@ -40,3 +40,22 @@ sleeper_gap:
   # set payouts_as_of; the card flags the table when it is older than 30 days.
   payouts: {}
   payouts_as_of: null
+
+projection_v2:
+  # Phase 3 (docs/EDGE_V2_PLAN.md, DECISIONS.md D37-D40). HAND-SET 2026-12-01, NEVER FIT. Everything learned from
+  # data (minutes model, shrinkage strengths, dispersions, distribution family, minutes residuals) goes into the
+  # artifact data/processed/models/projection_v2.json with its fit date, n and seasons.
+  # As-of team strength: season-to-date average margin shrunk toward the previous season's average margin, which
+  # is itself regressed toward 0: team_prior = prev_season_margin * prev_season_keep, with team_prior_games pseudo-games.
+  team_prior_games: 10
+  prev_season_keep: 0.5
+  # Rotation teammate for the teammate-absence VARIANT (A1): L10 average minutes at or above this.
+  rotation_min: 15
+  # Monte Carlo draws per player-game (seeded per player and date).
+  mc_sims: 4000
+  # Walk-forward market anchor: score a slate only after at least this many earlier Kalshi slates (same as card_cal).
+  anchor_min_train_slates: 7
+  # P(plays) for the unconditional comparison (D40): walk-forward play rate per injury-status class known at pick
+  # time, Beta prior with this mean and strength (pseudo player-games) so the earliest slates aren't 0/0.
+  p_play_prior_mean: 0.95
+  p_play_prior_strength: 20

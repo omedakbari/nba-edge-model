@@ -94,3 +94,5 @@ data/scoreboard/
 # Parquet archive of rows moved out of Supabase (worker/prop_worker/archive.py): betting data, the only copy besides
 # iCloud once deleted. Never in the public repo.
 data/archive/
+# Projection v2 display-only slate projections (src/models/projection_v2.py --slate): model output, kept private.
+data/projections/

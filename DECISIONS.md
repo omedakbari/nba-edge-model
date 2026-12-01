@@ -387,3 +387,78 @@ no-vig price: Δ log loss −0.0013 [−0.0030, +0.0004], not significant.
 **What this means:** there's no evidence for the gap rule yet. It stays display-only, and its ledger legs, logged at
 real current prices, plus the forward `sleeper_snapshots` archive are the only valid tests. Robustness at the
 retracted 1/2/3/4¢ cut-offs is recorded in the review answer for reference only.
+
+## Edge v2, Phase 3: projection engine v2 (2026-12-01)
+
+**D37. Data audit: what the projection may use.** Read-only. Every input is used only where it can be proven knowable
+at pick time (first tip − 60 min):
+- **Box scores:** `data/nba_edge.db` game_logs (NBA.com), 2019-10-22 → 2026-11-29. There's no per-row "known at" time.
+  A game is knowable once it has ended, so only games before D are used (shift-based features). NBA.com stat
+  corrections that land later are a residual risk of ±1 on a few rows. The Supabase copy of 2019-25 is in the Parquet
+  archive and identical.
+- **Absences:** nba_edge.db has no rows for missed games, so games missed and games since return come from the
+  team's schedule before D.
+- **Rest and back-to-backs** come from game dates. **Opponent and team strength and pace** are computed as of D from
+  earlier box scores, shrunk toward the previous season (`config/model.yaml` projection_v2, never fit). The in-season
+  `team_stats` aggregates are not used.
+- **Left out:**
+  - Game spread/total. Opening lines exist for 2019 → 2026-06, but the `game_odds` "pick_time" snapshots for the
+    scored slates were captured before pick for only 86 of 143 games, and 5 slates have none.
+  - The starter flag (ESPN rows only, from 2026-11-09).
+  - Teammate absences in the main model: timestamped injury rows exist only from 2026-11-10 (Supabase `injuries`,
+    append-only, `fetched_at`).
+- **Kalshi prices:** the calibration replay (pick_quotes; rows never overwritten).
+
+**D38. Projection v2 model (§3a–3c).** All selection used train 2019-20..2024-25 and validation 2025-26. The final
+fit is through 2025-26, and 2026-27 is never used to choose or fit anything. Artifact:
+`data/processed/models/projection_v2.json` (+ .pkl).
+- **Minutes:** HistGradientBoosting with absolute-error loss on as-of features. MAE 4.80 vs L10 average 5.21 on
+  2025-26, and **4.64 vs 5.36 on held-out 2026-27** (L5 is 5.20), so Phase 3 continues. Minutes are drawn from
+  the selection fit's out-of-sample 2025-26 residuals by predicted-minutes bucket.
+- **Rates:** three-level empirical-Bayes shrinkage (career → previous season → this season), with strengths fit
+  per stat on 2025-26 Poisson log-likelihood: pts (200, 800, 200), reb (100, 1600, 200), ast (50, 800, 100),
+  fg3m (100, 800, 200). The opponent-allowed × pace adjustment improved validation log-likelihood for all four
+  stats, so it is kept.
+- **Distributions:**
+  - pts: discretized normal with variance 2.6·μ (validation log-likelihood −2.802 vs NB −2.849);
+  - reb/ast/fg3m: negative binomial with dispersion 48 / 29 / 26.
+  P(stat > line) comes from a seeded Monte Carlo (4,000 draws) in which minutes are drawn once per simulated game
+  and shared by every stat (pra = pts + reb + ast).
+
+**D39. Every variant evaluated** (pre-registered; the verdict uses only `main`):
+- `main`: HGB minutes, drawn; opponent/pace on; pts discretized normal; no teammate absences.
+- `fixed_minutes`: minutes not drawn.
+- `l10_minutes`: L10 average minutes with its own residuals.
+- `no_opp`: no opponent/pace adjustment.
+- `nb_pts`: pts as negative binomial.
+- `absence` (A1): trained on realized teammate absences, served only from Out rows fetched before pick.
+- Exploratory checks added after the first results: a market re-calibration baseline (the anchor without the
+  projection term), the DNP-inclusive "unconditional" population, and an availability-vs-projection attribution
+  (D40).
+- All variants score within ~0.002 of each other. Every anchored variant has c between 0.40 and 0.47 with the
+  interval above 0.
+
+**D40. Results, and Kalshi settles a DNP as NO.**
+- **Why DNPs matter:** Kalshi's rule text is "If [player] records N+ … resolves to Yes", so a DNP resolves **NO**.
+  The played-only replay used since Phase 1 drops 4.5% of tradeable strikes (1,379 from 78 player-games, priced
+  like everyone else at a mean YES of 0.433). That flatters any p that assumes the player plays.
+  `prop_worker.replay --keep-dnp` (default off) keeps them with outcome NO.
+- **Unconditional p:** P(YES) = P(plays) × P(stat > line | plays). P(plays) is the walk-forward play rate of the
+  injury-status class known at pick time.
+- **Held out 11-18 → 11-29 (11 slates)**, with player-game [pg] and slate bootstraps:
+  - **Scoreboard rows (card region):** proj +0.0067 [+0.0022, +0.0111] and proj_mkt +0.0006 [−0.0016, +0.0028].
+    Neither beats the market.
+  - **All strikes, played only:** proj_mkt −0.0029 [−0.0048, −0.0010], but [−0.0081, +0.0008] by slate.
+    Re-calibration alone gives +0.0002, so the gain is the projection term.
+  - **All strikes, DNP included:** p_uncond_mkt −0.0067 [pg −0.0099, −0.0038; slate −0.0124, −0.0021], c = 0.57
+    [0.47, 0.66].
+  - **Attribution:** availability alone (anchored market × P(plays)) −0.0045 [−0.0077, −0.0014]. The projection alone
+    assuming play −0.0038 [−0.0060, −0.0017]. The projection beyond availability −0.0022 [−0.0046, +0.0003] is
+    **not** significant.
+  - **Card region, DNP included:** nothing beats the market (p_uncond_mkt −0.0016 [−0.0051, +0.0020]).
+- **Gate (3e):** the card switches only if proj_mkt beats the market AND card_cal on the scoreboard rows → **refused**.
+  The projection is display-only: `python -m src.models.projection_v2 --slate D` → `data/projections/D.json`
+  (conditional on playing, labelled). The Today board's Projection column falls back to it.
+- **Follow-up, not built:** the Phase 1 scoreboard and the card calibration replay are played-only, which is biased
+  given NO-on-DNP. They should move to the DNP-inclusive replay. Log-loss gains are not profit either: spreads
+  (median 2¢) and fees were not modelled here.
