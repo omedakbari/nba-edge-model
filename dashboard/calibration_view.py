@@ -80,6 +80,12 @@ def legs_frame(board: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _gap_row(e: dict) -> dict:
+    h, r = e.get('hit_minus_breakeven') or {}, e.get('single_pick_roi') or {}
+    return {'n': e.get('n', 0), 'hit': e.get('hit_rate'), 'breakeven': e.get('mean_breakeven'), 'fair': e.get('mean_fair'),
+            'hit − breakeven': h.get('mean'), 'lo': h.get('lo'), 'hi': h.get('hi'), 'single-pick ROI': r.get('mean')}
+
+
 def render_scoreboard(st) -> None:
     from src.evaluation.scoreboard import latest
     st.header("Scoreboard: does anything beat the Kalshi price?")
@@ -105,6 +111,19 @@ def render_scoreboard(st) -> None:
                "tip-off). Positive CLV is the earliest sign of real edge. Blank CLV: run the scoreboard with --fetch.")
     src = st.selectbox("Calibration table for", list(board['calibration']), key='scoreboard_cal')
     st.dataframe(pd.DataFrame(board['calibration'][src]), hide_index=True, width='stretch')
+    gs = board.get('sleeper_gaps')
+    if gs:
+        st.subheader("Sleeper gaps (Phase 2 backtest)")
+        kv = gs['kalshi_vs_sleeper']
+        d = kv['d_log_loss']
+        st.markdown(f"{gs['usable']:,} usable Sleeper sides on {gs['slates']} slates "
+                    f"({', '.join(f'{v:,} {k}' for k, v in gs['sleeper_kind'].items())} Sleeper prices; 'opening_repriced' = "
+                    f"Sleeper changed the price before tip, so the bettable price is unknown and the side is not scored). Kalshi fair p vs Sleeper's own no-vig price, Δ log loss "
+                    f"{d['mean']:+.4f} [{d['lo']:+.4f}, {d['hi']:+.4f}] (negative = Kalshi knows more).")
+        rows = [{'legs': 'card rule', **_gap_row(gs['card_rule'])}]
+        rows += [{'legs': f'card rule, Sleeper {k}', **_gap_row(e)} for k, e in gs['card_rule_by_kind'].items()]
+        rows += [{'legs': f'all usable, gap {k}', **_gap_row(e)} for k, e in gs['by_bucket'].items()]
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width='stretch')
     for e in board.get('ledger') or []:
         st.markdown(f"**Live ledger, {e['platform']}:** {e['graded']} graded legs, hit {e['hit_rate']:.3f}, "
                     f"mean raw p {e['mean_p_raw']:.3f}; {e['with_mid']} carry a market mid.")

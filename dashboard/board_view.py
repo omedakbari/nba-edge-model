@@ -95,3 +95,30 @@ def ladder_frame(ladders: list[dict]) -> pd.DataFrame:
                          'Edge NO': round((1 - pc) - na, 4) if pc is not None and na is not None else None,
                          'Stale': bool(s.get('stale'))})
     return pd.DataFrame(rows, columns=LADDER_COLUMNS)
+
+
+GAP_COLUMNS = ['Tip', 'Game', 'Player', 'Stat', 'Side', 'Line', 'Sleeper price', 'Breakeven', 'Kalshi strike',
+               'YES ask', 'NO ask', 'Spread', 'Fair p', 'Gap']
+
+
+def gaps_frame(gaps: dict | None) -> pd.DataFrame:
+    """Phase 2 'Sleeper gaps' block (card JSON sleeper_gaps.shown): one row per leg the gap rule shows."""
+    rows = []
+    for c in (gaps or {}).get('shown') or []:
+        rows.append({'Tip': c.get('tip_pt'), 'Game': c.get('game'), 'Player': c.get('player'), 'Stat': c.get('stat'),
+                     'Side': (c.get('side') or '').upper(), 'Line': c.get('line'), 'Sleeper price': c.get('sleeper_price'),
+                     'Breakeven': c.get('breakeven'), 'Kalshi strike': f"{c.get('strike')}+", 'YES ask': c.get('yes_ask'),
+                     'NO ask': c.get('no_ask'), 'Spread': c.get('spread'), 'Fair p': c.get('fair'), 'Gap': c.get('gap')})
+    return pd.DataFrame(rows, columns=GAP_COLUMNS)
+
+
+def gap_reasons(gaps: dict | None) -> dict[str, int]:
+    """Counts of unmapped / rejected Sleeper legs by reason, for the caption."""
+    out: dict[str, int] = {}
+    for r in ((gaps or {}).get('unmapped') or []) + ((gaps or {}).get('rejected') or []):
+        why = r.get('reason') or '?'
+        for prefix in ('whole-number line', 'no Kalshi strike', 'wide Kalshi spread', 'no usable Sleeper price'):
+            if why.startswith(prefix):
+                why = prefix
+        out[why] = out.get(why, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]))

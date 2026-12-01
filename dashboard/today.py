@@ -706,7 +706,35 @@ def _props_tab(the_card: dict, legs: list[dict], mpicks: list[dict]) -> None:
                f"{the_card.get('calibration') or 'not calibrated (card predates Phase 2)'}. "
                "Kalshi price = ask / most to pay (calibrated p - 5c).")
     _excluded_expander(the_card)
+    _sleeper_gaps(the_card)
     _ladders(the_card)
+
+
+def _sleeper_gaps(the_card: dict) -> None:
+    """Phase 2: Sleeper legs whose Kalshi fair p beats the pick's breakeven (worker/prop_worker/sleeper_gap.py)."""
+    gaps = (the_card or {}).get("sleeper_gaps")
+    if gaps is None:
+        st.caption("Sleeper gaps: this card predates them (2026-12-01); press Refresh.")
+        return
+    import board_view
+    df = board_view.gaps_frame(gaps)
+    st.subheader(f"Sleeper gaps ({len(df)})")
+    if gaps.get("payouts_warning"):
+        st.warning(gaps["payouts_warning"])
+    if df.empty:
+        st.caption("No Sleeper leg's Kalshi fair p beats its breakeven by the minimum gap right now.")
+    else:
+        st.dataframe(df, hide_index=True, width="stretch", column_config={
+            c: st.column_config.NumberColumn(format="%.3f") for c in ("Breakeven", "Fair p", "YES ask", "NO ask")} | {
+            "Gap": st.column_config.NumberColumn(format="%+.3f"), "Spread": st.column_config.NumberColumn(format="%.2f"),
+            "Sleeper price": st.column_config.NumberColumn(format="%+d")})
+    reasons = board_view.gap_reasons(gaps)
+    st.caption(f"Research only. Gap = Kalshi fair p for the side − the Sleeper pick's breakeven (its own price). Shown "
+               f"when ≥ {gaps.get('min_gap', 0) * 100:.0f}c with a Kalshi spread ≤ {gaps.get('max_spread', 0) * 100:.0f}c "
+               "and fresh quotes; one prop per player, ≤ 2 per game; injured players are already excluded. "
+               "Every shown leg is logged to the ledger (p = Kalshi fair p, gap in the note) when the card runs with "
+               "--log. Backtest: Calibration page → Scoreboard → Sleeper gaps. "
+               + (f"Not mapped/rejected: {', '.join(f'{n} {k}' for k, n in reasons.items())}." if reasons else ""))
 
 
 def _ladders(the_card: dict) -> None:

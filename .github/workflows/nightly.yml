@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Comma list (blank = all): schedule,boxscores,box_refresh,validate,pick_snapshots,prune,grade,bets"
+        description: "Comma list (blank = all): schedule,boxscores,box_refresh,validate,pick_snapshots,sleeper_snapshots,prune,grade,bets"
         required: false
         default: ""
 
@@ -56,6 +56,8 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           JOBS: ${{ inputs.jobs }}
           EVENT: ${{ github.event_name }}
+          # Phase 2 (DECISIONS.md D35): repo variable, unset = off; set to 1 only after migration 012 is applied.
+          NBA_SLEEPER_SNAPSHOTS: ${{ vars.NBA_SLEEPER_SNAPSHOTS }}
         run: |
           args=()
           [ -n "$JOBS" ] && args+=(--jobs "$JOBS")

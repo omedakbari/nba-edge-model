@@ -304,3 +304,86 @@ run by default. It refuses outside 04:00–10:00 ET, while any worker job has be
 any table whose rewrite (a full new copy before the old one is dropped) wouldn't fit in the quota's free space with a
 20 MB margin. Only the five big tables are allowed. Each table gets a 30 s lock timeout and a 15 min statement
 timeout.
+
+## Edge v2, Phase 2: Sleeper vs Kalshi gaps (2026-12-01)
+
+**D34. Breakeven = each Sleeper pick's own price.** PropLine lists every Sleeper main line with an American price per
+side (e.g. 11.5 pts over −145 / under −114), not fixed card multipliers. Each leg's breakeven is therefore that
+price's implied probability. That's the only Sleeper price we store with timestamps, and it needs no invented numbers.
+Omed asked for my recommendation; this is it. The plan's card-payout table is kept as an optional comparison:
+`config/model.yaml` `sleeper_gap.payouts` (Omed's entries, empty by default) with `payouts_as_of`, per-leg breakeven
+`payout ** (-1/legs)`, flagged after 30 days. **Unverified assumption:** that PropLine's Sleeper price is what Sleeper
+pays for that pick. Check one line against the app.
+- **Mapping:** Sleeper `X.5` = the Kalshi strike `X+1`+, stored with the same line X.5 on the same
+  game/player/stat. Whole-number Sleeper lines (a push is possible), stats Kalshi doesn't list, and lines with no
+  strike are listed as unmapped with the reason.
+- **Fair p:** the Kalshi mid for the side, only with both asks strictly between 0 and 1, a spread
+  (yes_ask + no_ask − 1) ≤ `max_spread`, and quotes ≤ 45 min old.
+- **Gap:** fair − breakeven, shown when ≥ `min_gap`.
+- **Settings:** `max_spread` 0.06 and `min_gap` 0.02 are hand-set and never fit. The 2¢ comes from the plan. 6¢ keeps
+  roughly the 85% of quotes up to the 85th percentile of the backtest's spreads (median 2¢, 90th percentile 8¢).
+- **Card rules:** the card's injury exclusion runs first (stricter-of-two OUT/D/Q/GTD), then one prop per player (best
+  gap) and at most 2 legs per game.
+- **Where it shows:** a "Sleeper gaps" block on the text card, in the card JSON (`sleeper_gaps`) and on the Today page.
+
+**D35. Sleeper history: backtest now on opening prices, archive pick-time lines going forward.** What exists with
+timestamps: `book_quotes` has every Sleeper price change only for the last ~2 days (prune compacts after that), and
+`quote_history` has each Sleeper line's opening and closing price and time for 11-11 → 11-28. Nothing records the
+price at pick time.
+- **Backtest** (`prop_worker.sleeper_gap --backtest`, read-only, `data/calibration/sleeper_gap_replay.csv`). Sleeper
+  price at pick, best source first:
+  1. intraday: newest row at/before pick, seen within 45 min;
+  2. archived snapshot;
+  3. opening: the line posted before pick and still quoted at pick, `opened_at <= pick <= closed_at`, at its opening
+     price, which is a stand-in labelled lower confidence.
+  The Kalshi price at pick is `replay.pick_quotes` (the calibration replay's exact rule, factored out). Closing
+  prices are never read.
+- **Going forward:** the nightly job `sleeper_snapshots` (before prune) archives Sleeper's line and price at pick for
+  every player/stat/side into `sleeper_pick_snapshots`. Migration `worker/migrations/012_sleeper_pick_snapshots.sql`
+  is applied by Omed; no workflow runs migrations. The job is OFF until the repo variable `NBA_SLEEPER_SNAPSHOTS=1`;
+  on with the table missing, it's red and names the migration.
+- **Weekly:** the archive target `sleeper_snapshots` moves rows older than 21 days to Parquet, and the backtest reads
+  them back (tested). `sql/012_model_artifacts.sql` (an unapplied proposal) would take 013+ if ever applied.
+
+**D36. Gap legs in the ledger.** With `--log`, every shown gap leg is logged as `source=card`, `platform=sleeper`,
+with `p_at_placement` = the Kalshi fair p and the note `sleeper gap, gap=…, breakeven=…, slp_price=…, kalshi=…,
+spread=…, mid=…`. The ledger's unique key (slate, platform, player, stat, side, line) means a gap leg and a regular
+card Sleeper leg on the same pick share one row. The gap version is logged, with the card's own p as `card_p=`.
+Gap legs never enter the Sleeper calibration offset fit (`calibration.is_gap_leg`), because their p isn't the card
+formula's. The scoreboard reports them as a separate "sleeper gap legs" platform.
+
+**Backtest result (2026-12-01, 11-12 → 11-29, 17 slates).**
+- **Sides:** 13,170 Sleeper sides (11,710 priced by opening stand-in, 1,460 intraday). 5,326 are usable; the rest have
+  no Kalshi strike at the line (7,028), a wide spread (788) or an empty Kalshi book (28).
+- **Who prices better:** Kalshi's fair p predicts outcomes slightly better than Sleeper's own no-vig price,
+  Δ log loss −0.0017 [−0.0033, −0.0000]: borderline.
+- **The card rule** selected 41 legs (41 player-games): hit 65.8% vs mean breakeven 51.8%, hit − breakeven +0.141
+  [+0.016, +0.262], single-pick ROI +26% [+2%, +50%]. **All 41 rely on the opening-price stand-in.** The real
+  pick-time price may have moved, most likely toward Kalshi, which would shrink the gap. And 41 legs is small.
+- **Status:** promising, not proven. The forward archive (D35) is what can confirm it at real pick-time prices.
+
+**D35 update (review, 2026-12-01): the opening-price backtest is retracted.** The reviewer pointed out that the 41
+card legs paired Sleeper's *opening* price with Kalshi's *pick-time* price, so Kalshi had hours more news. Checked
+read-only:
+- **Time-matching:** no Kalshi quote at or before the Sleeper timestamp survives for 34 of the 41 legs, because the
+  Sleeper prices were a median 17.7 h old and Kalshi listed later. 7 have only an approximate match (Kalshi's
+  opening price, repriced later), and 0 match exactly.
+- **Re-selected with the time-matched Kalshi price** (exact + approximate): 20 legs, hit .550 vs breakeven .562,
+  hit − breakeven −0.012 [−0.215, +0.186]. Only 6 overlap with the original 41. The log-loss edge shrinks to
+  −0.0006 [−0.0029, +0.0019].
+- **Sleeper repriced all 41 legs before tip** (median 23 price changes) and none ended at its opening price. On 38
+  of the 41 the price moved against us: mean breakeven .518 → .593. At Sleeper's last pre-tip price the mean gap is
+  −3.4¢, and only 8 of 41 still clear 2¢.
+- **Conclusion:** the +14-point result came from a price that couldn't be bet at pick time. It's an artifact.
+
+**Fix:** the backtest uses an opening Sleeper price only when Sleeper provably never repriced that line before tip
+(both sides close == open, ≤ 2 rows). Otherwise the side is kept as `opening_repriced` with "pick-time price
+unknown" and is never scored (test: `test_backtest_never_scores_an_opening_price_sleeper_repriced_before_tip`).
+
+**Re-run:** all 11,710 opening sides were repriced, so only the 1,460 intraday sides remain (both prices at pick,
+2 slates). Of those, 642 are usable, and **0 legs** reach a gap of 2¢ (mean gap −6.3¢). Kalshi vs Sleeper's own
+no-vig price: Δ log loss −0.0013 [−0.0030, +0.0004], not significant.
+
+**What this means:** there's no evidence for the gap rule yet. It stays display-only, and its ledger legs, logged at
+real current prices, plus the forward `sleeper_snapshots` archive are the only valid tests. Robustness at the
+retracted 1/2/3/4¢ cut-offs is recorded in the review answer for reference only.

@@ -40,6 +40,8 @@ from src.models import calibration as C  # noqa: E402
 REPLAY = C.REPLAY
 CLOSE = ROOT / 'data/calibration/kalshi_close.csv'
 LEDGER = ROOT / 'data/calibration/card_ledger.csv'
+GAPS = ROOT / 'data/calibration/sleeper_gap_replay.csv'      # prop_worker.sleeper_gap --backtest (Phase 2)
+GAP_BUCKETS = [-1.0, 0.0, 0.02, 0.04, 0.06, 1.0]
 OUT_DIR = ROOT / 'data/scoreboard'
 SINCE = '2026-11-11'                 # first slate with Kalshi player-prop quotes (D12)
 MIN_TRAIN_SLATES = 7                 # walk-forward card_cal: at least a week of slates before a slate is scored
@@ -221,7 +223,8 @@ def load_ledger_rows(conn=None) -> pd.DataFrame:
     recs = []
     for d, pid, platform, stat, p, result, note in rows:
         p_raw = C._p_raw_from_note(note)
-        recs.append({'date': d.isoformat(), 'player_id': pid, 'platform': platform,
+        recs.append({'date': d.isoformat(), 'player_id': pid,
+                     'platform': f'{platform} gap legs' if C.is_gap_leg(note) else platform,
                      'stat': C.LEDGER_STAT.get(stat, stat).lower(), 'p_cal': float(p),
                      'p_raw': float(p_raw if p_raw is not None else p), 'y': int(result == 'win'),
                      'mid': C._note_float(note, 'mid=')})
@@ -247,11 +250,113 @@ def ledger_section(ledger: pd.DataFrame | None, n_boot: int = N_BOOT, seed: int 
     return out
 
 
+# ── Sleeper gaps (Phase 2): does the Kalshi price know something Sleeper's price doesn't? ────────────────────
+
+def gap_card_select(u: pd.DataFrame, min_gap: float, max_per_game: int = 2) -> pd.DataFrame:
+    """The card's rules per slate (worker sleeper_gap.select): gap >= min_gap, best first, one prop per player,
+    at most max_per_game legs per game."""
+    keep = []
+    for _, g in u[u['gap'] >= min_gap - 1e-9].groupby('date'):
+        players, per_game = set(), {}
+        for i, r in g.sort_values(['gap', 'player_id', 'stat', 'side'], ascending=[False, True, True, True]).iterrows():
+            if r['player_id'] in players or per_game.get(r['game_id'], 0) >= max_per_game:
+                continue
+            keep.append(i)
+            players.add(r['player_id'])
+            per_game[r['game_id']] = per_game.get(r['game_id'], 0) + 1
+    return u.loc[keep]
+
+
+def _gap_legs(x: pd.DataFrame, n_boot: int, seed: int) -> dict:
+    if x.empty:
+        return {'n': 0}
+    y, be = x['outcome'].values.astype(float), x['breakeven'].values.astype(float)
+    return {'n': int(len(x)), 'player_games': int(x['cluster'].nunique()), 'hit_rate': round(float(y.mean()), 4),
+            'mean_breakeven': round(float(be.mean()), 4), 'mean_fair': round(float(x['fair'].mean()), 4),
+            'mean_gap': round(float(x['gap'].mean()), 4),
+            'hit_minus_breakeven': _r(cluster_bootstrap(y - be, x['cluster'], n_boot, seed)),
+            'single_pick_roi': _r(cluster_bootstrap(y / be - 1, x['cluster'], n_boot, seed))}
+
+
+def gap_section(gaps: pd.DataFrame | None, min_gap: float, n_boot: int = N_BOOT, seed: int = SEED) -> dict | None:
+    """The gap rule on the no-lookahead Sleeper backtest. Usable = a mapped, fresh, tight Kalshi quote.
+    Sources compared on the same sides: Kalshi fair p vs Sleeper's own no-vig price (both priced sides)."""
+    if gaps is None or gaps.empty:
+        return None
+    g = gaps.copy()
+    g['reject'] = g['reject'].fillna('')
+    g['cluster'] = g['date'].astype(str) + ':' + g['player_id'].astype(str)
+    u = g[g['fair'].notna()].copy()
+    reasons = g.loc[g['fair'].isna(), 'reject'].map(_reason).value_counts().to_dict()
+    both = u[u['nv_slp'].notna()]
+    d = log_loss_rows(both['fair'], both['outcome']) - log_loss_rows(both['nv_slp'], both['outcome'])
+    db = brier_rows(both['fair'], both['outcome']) - brier_rows(both['nv_slp'], both['outcome'])
+    card = gap_card_select(u, min_gap)
+    u['gap_bucket'] = pd.cut(u['gap'], GAP_BUCKETS, right=False,
+                             labels=['< 0', '0-2c', '2-4c', '4-6c', '6c+']).astype(str)
+    return {
+        'min_gap': min_gap, 'sides': int(len(g)), 'usable': int(len(u)), 'player_games': int(u['cluster'].nunique()),
+        'slates': int(u['date'].nunique()), 'sleeper_kind': g['slp_kind'].value_counts().to_dict(),
+        'not_usable': {k: int(v) for k, v in reasons.items()},
+        'kalshi_vs_sleeper': {'rows': int(len(both)), 'kalshi_log_loss': round(float(log_loss_rows(both['fair'], both['outcome']).mean()), 5),
+                              'sleeper_nv_log_loss': round(float(log_loss_rows(both['nv_slp'], both['outcome']).mean()), 5),
+                              'd_log_loss': _r(cluster_bootstrap(d, both['cluster'], n_boot, seed)),
+                              'd_brier': _r(cluster_bootstrap(db, both['cluster'], n_boot, seed))},
+        'mean_gap_all': round(float(u['gap'].mean()), 4),
+        'card_rule': _gap_legs(card, n_boot, seed),
+        'card_rule_by_kind': {k: _gap_legs(x, n_boot, seed) for k, x in card.groupby('slp_kind')},
+        'by_bucket': {k: _gap_legs(x, n_boot, seed) for k, x in u.groupby('gap_bucket')},
+    }
+
+
+def _reason(r: str) -> str:
+    for prefix, label in (('no Kalshi strike', 'no Kalshi strike at the Sleeper line'),
+                          ('wide Kalshi spread', 'wide Kalshi spread'), ('whole-number', 'whole-number Sleeper line'),
+                          ('empty Kalshi book', 'empty Kalshi book'), ("Kalshi doesn't list", 'stat not on Kalshi')):
+        if r.startswith(prefix):
+            return label
+    return r or 'unknown'
+
+
+def render_gaps(gs: dict | None) -> list[str]:
+    if not gs:
+        return ['', '## Sleeper gaps (Phase 2)', '', 'No backtest file: run with `--fetch`.']
+    kv = gs['kalshi_vs_sleeper']
+    c = gs['card_rule']
+    L = ['', '## Sleeper gaps (Phase 2): Kalshi fair p − Sleeper breakeven', '',
+         f"Backtest, no lookahead: {gs['sides']:,} Sleeper sides on {gs['slates']} slates "
+         f"(Sleeper price at pick: {', '.join(f'{v:,} {k}' for k, v in gs['sleeper_kind'].items())}; 'opening' = an "
+         f"opening price Sleeper never changed before tip, so provably the pick-time price; 'opening_repriced' = "
+         f"Sleeper changed it, pick-time price unknown, never scored). Usable (mapped, Kalshi spread ≤ config, fresh): "
+         f"{gs['usable']:,} sides, {gs['player_games']:,} player-games. Not usable: "
+         + ', '.join(f'{v:,} {k}' for k, v in gs['not_usable'].items()) + '.', '',
+         f"**Who prices it better?** On {kv['rows']:,} sides where Sleeper prices both sides: Kalshi fair p log loss "
+         f"{kv['kalshi_log_loss']:.4f} vs Sleeper's own no-vig {kv['sleeper_nv_log_loss']:.4f}; Δ (Kalshi − Sleeper) "
+         f"{_ci(kv['d_log_loss'])}, Δ Brier {_ci(kv['d_brier'])}. Negative = Kalshi knows more.", '',
+         f"Average gap over all usable sides: {gs['mean_gap_all'] * 100:+.1f}c (Sleeper's breakeven includes its margin).", '',
+         '| legs | n | player-games | hit | mean breakeven | mean fair | hit − breakeven [90%] | single-pick ROI [90%] |',
+         '|---|---|---|---|---|---|---|---|']
+
+    def line(label, e):
+        if not e.get('n'):
+            return f'| {label} | 0 | | | | | | |'
+        return (f"| {label} | {e['n']} | {e['player_games']} | {e['hit_rate']:.3f} | {e['mean_breakeven']:.3f} | "
+                f"{e['mean_fair']:.3f} | {_ci(e['hit_minus_breakeven'])} | {_ci(e['single_pick_roi'], 100, '{:+.1f}%')} |")
+    L.append(line(f"**card rule** (gap ≥ {gs['min_gap'] * 100:.0f}c, 1/player, ≤ 2/game)", c))
+    for k, e in gs['card_rule_by_kind'].items():
+        L.append(line(f'card rule, Sleeper {k}', e))
+    for k, e in gs['by_bucket'].items():
+        L.append(line(f'all usable, gap {k}', e))
+    L += ['', 'Single-pick ROI treats each leg as if paid at its own price (Sleeper needs 2+ legs per card; '
+          'this is the per-leg equivalent). Nothing here is evidence unless the interval excludes zero.']
+    return L
+
+
 # ── the whole board ─────────────────────────────────────────────────────────
 
 def build(replay: pd.DataFrame, close: pd.DataFrame | None = None, ledger: pd.DataFrame | None = None,
           since: str = SINCE, until: str | None = None, n_boot: int = N_BOOT, seed: int = SEED,
-          artifact: Path = C.ARTIFACT) -> dict:
+          artifact: Path = C.ARTIFACT, gaps: pd.DataFrame | None = None, min_gap: float | None = None) -> dict:
     r = replay[replay['date'] >= since]
     if until:
         r = r[r['date'] <= until]
@@ -293,7 +398,13 @@ def build(replay: pd.DataFrame, close: pd.DataFrame | None = None, ledger: pd.Da
         'legs': {'raw_rules': legs_summary(raw_legs), 'calibrated_rules': legs_summary(cal_legs)},
         'shipped_map_in_sample': in_sample,
         'ledger': ledger_section(ledger, n_boot, seed),
+        'sleeper_gaps': gap_section(gaps, _min_gap() if min_gap is None else min_gap, n_boot, seed),
     }
+
+
+def _min_gap() -> float:
+    import yaml
+    return float(yaml.safe_load((ROOT / 'config/model.yaml').read_text())['sleeper_gap']['min_gap'])
 
 
 def headline(board: dict, source: str = 'card_cal') -> dict:
@@ -382,6 +493,7 @@ def render_md(b: dict) -> str:
                  f"{e['mean_p_raw']:.3f}; {e['with_mid']} carry a market mid.")
         if e.get('score'):
             L += [''] + _score_table(e['score'], f"{e['platform']} source") + ['']
+    L += render_gaps(b.get('sleeper_gaps'))
     return '\n'.join(L) + '\n'
 
 
@@ -397,7 +509,11 @@ def fetch(since: str) -> int:
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     load_ledger_rows().to_csv(LEDGER, index=False)
     print(f'ledger -> {LEDGER}')
-    return 0
+    rc = subprocess.run([sys.executable, '-m', 'prop_worker.sleeper_gap', '--backtest', '--since', since,
+                         '--out', str(GAPS)], cwd=ROOT / 'worker').returncode
+    if rc:
+        print(f'Sleeper gap backtest failed (exit {rc})')
+    return rc
 
 
 def _read(path: Path) -> pd.DataFrame | None:
@@ -437,7 +553,8 @@ def main(argv=None) -> int:
         return 1
     if args.fetch and fetch(args.since):
         return 1
-    board = build(pd.read_csv(args.replay), _read(CLOSE), _read(LEDGER), args.since, args.until, args.boot, args.seed)
+    board = build(pd.read_csv(args.replay), _read(CLOSE), _read(LEDGER), args.since, args.until, args.boot, args.seed,
+                  gaps=_read(GAPS))
     md, js = save(board, args.out)
     print(render_md(board))
     print(f'saved {md} and {js}')

@@ -265,11 +265,18 @@ def load_ledger(conn=None) -> pd.DataFrame:
              and p_at_placement is not null""").fetchall()
     recs = []
     for platform, stat, p, result, note in rows:
+        if is_gap_leg(note):
+            continue                     # p is the Kalshi fair p, not the card formula's: never in the offset fit
         p_raw = _p_raw_from_note(note)
         recs.append({'platform': platform, 'stat': LEDGER_STAT.get(stat, stat).lower(),
                      'p': float(p_raw if p_raw is not None else p), 'y': int(result == 'win'),
                      'mid': _note_float(note, 'mid=')})
     return pd.DataFrame(recs, columns=['platform', 'stat', 'p', 'y', 'mid'])
+
+
+def is_gap_leg(note) -> bool:
+    """Phase 2 Sleeper-gap legs (worker sleeper_gap.note): logged with p = Kalshi fair p (DECISIONS.md D36)."""
+    return bool(note) and 'sleeper gap' in note
 
 
 def _note_float(note, key):

@@ -154,3 +154,67 @@ def test_markdown_save_latest_and_headline(board, tmp_path):
     got = S.latest(tmp_path)
     assert got['headline']['source'] == 'card_cal' and got['headline']['d_log_loss'] is not None
     assert S.latest(tmp_path / 'none') is None
+
+
+# ── Sleeper gaps (Phase 2) ──────────────────────────────────────────────────
+
+def _gaps():
+    rows = []
+    def r(date, game, player, gap, outcome, be=0.52, nv=0.5, reject='', stat='reb', side='over', kind='opening'):
+        fair = None if reject else round(be + gap, 4)
+        rows.append({'date': date, 'game_id': game, 'player_id': player, 'stat': stat, 'line': 6.5, 'side': side,
+                     'slp_kind': kind, 'slp_price': -110, 'breakeven': be, 'k_kind': 'opening', 'yes_ask': 0.6,
+                     'no_ask': 0.42, 'spread': 0.02, 'fair': fair, 'reject': reject,
+                     'gap': None if reject else gap, 'nv_slp': nv, 'outcome': outcome, 'actual': 7})
+    r('2026-11-20', 1, 10, 0.05, 1)
+    r('2026-11-20', 1, 10, 0.08, 0, stat='ast')          # same player: only the best gap counts
+    r('2026-11-20', 1, 11, 0.04, 1)
+    r('2026-11-20', 1, 12, 0.03, 1)                      # third leg in game 1: dropped
+    r('2026-11-20', 2, 13, 0.019, 1)                     # under min gap
+    r('2026-11-21', 3, 10, 0.03, 0, kind='intraday')
+    r('2026-11-21', 3, 14, -0.05, 0)
+    r('2026-11-21', 3, 15, 0, 0, reject='no Kalshi strike 7+ for this player')
+    r('2026-11-21', 3, 16, 0, 0, reject='wide Kalshi spread 9c (> 6c)')
+    return pd.DataFrame(rows)
+
+
+def test_gap_card_rule_is_one_per_player_two_per_game_min_gap():
+    g = _gaps()
+    u = g[g['fair'].notna()]
+    sel = S.gap_card_select(u, 0.02)
+    assert sorted(zip(sel['date'], sel['player_id'], sel['stat'])) == [
+        ('2026-11-20', 10, 'ast'), ('2026-11-20', 11, 'reb'), ('2026-11-21', 10, 'reb')]
+
+
+def test_gap_section_reports_reasons_kinds_and_hit_minus_breakeven():
+    gs = S.gap_section(_gaps(), 0.02, n_boot=BOOT)
+    assert gs['sides'] == 9 and gs['usable'] == 7
+    assert gs['not_usable'] == {'no Kalshi strike at the Sleeper line': 1, 'wide Kalshi spread': 1}
+    c = gs['card_rule']
+    assert c['n'] == 3 and c['hit_rate'] == pytest.approx(1 / 3, abs=1e-4) and c['mean_breakeven'] == pytest.approx(0.52)
+    assert c['hit_minus_breakeven']['mean'] == pytest.approx(1 / 3 - 0.52, abs=1e-4)
+    assert c['single_pick_roi']['mean'] == pytest.approx(np.mean([0 / 0.52 - 1, 1 / 0.52 - 1, 0 / 0.52 - 1]), abs=1e-4)
+    assert set(gs['card_rule_by_kind']) == {'opening', 'intraday'}
+    assert gs['kalshi_vs_sleeper']['rows'] == 7
+    text = '\n'.join(S.render_gaps(gs))
+    assert 'Sleeper gaps' in text and 'card rule' in text and 'opening' in text
+
+
+def test_board_includes_gaps_only_when_given(replay):
+    assert S.build(replay, n_boot=BOOT, artifact=Path('/nonexistent'))['sleeper_gaps'] is None
+    b = S.build(replay, n_boot=BOOT, artifact=Path('/nonexistent'), gaps=_gaps(), min_gap=0.02)
+    assert b['sleeper_gaps']['card_rule']['n'] == 3 and 'Sleeper gaps' in S.render_md(b)
+
+
+def test_gap_legs_never_enter_the_sleeper_calibration_fit():
+    class Conn:
+        read_only = False
+
+        def execute(self, *a):
+            class R:
+                def fetchall(self_inner):
+                    return [('sleeper', 'REB', 0.66, 'win', 'p_raw=0.7000, mid=0.6000'),
+                            ('sleeper', 'REB', 0.61, 'loss', 'sleeper gap, gap=0.0645, breakeven=0.5455, mid=0.6100')]
+            return R()
+    led = C.load_ledger(Conn())
+    assert len(led) == 1 and led['p'].iloc[0] == pytest.approx(0.70)
