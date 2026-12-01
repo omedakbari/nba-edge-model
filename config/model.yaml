@@ -26,3 +26,17 @@ prop_prior:
   # Opening-season prior: weight on the prior signal before a player's history fills
   # (scripts/find_bets.py). Conservative default, not backtested.
   signal_weight: 0.5
+
+sleeper_gap:
+  # Phase 2 (docs/EDGE_V2_PLAN.md, DECISIONS.md D34-D36): a Sleeper leg is a candidate when the Kalshi fair p for that
+  # side beats the leg's breakeven by at least min_gap. Hand-set 2026-12-01, NEVER FIT.
+  # Fair p = Kalshi mid for the side, only when yes_ask + no_ask - 1 <= max_spread (a wider spread makes the mid
+  # unreliable) and the quote is fresh (<= 45 min, the card's STALE_MIN).
+  max_spread: 0.06
+  min_gap: 0.02
+  # Breakeven: each Sleeper pick's own price (PropLine lists Sleeper per side in American odds) -> its implied
+  # probability. Optional comparison: Omed's own Sleeper card payouts by number of legs (e.g. {2: 3.0, 3: 6.0}),
+  # per-leg breakeven = payout ** (-1 / legs). Empty = not used. NEVER guessed: enter them from the Sleeper app and
+  # set payouts_as_of; the card flags the table when it is older than 30 days.
+  payouts: {}
+  payouts_as_of: null

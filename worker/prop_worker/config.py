@@ -72,6 +72,8 @@ SLATE_ROLLOVER_HOURS = 6           # 00:30 ET still belongs to the previous nigh
 INJURY_MAX_AGE_H = float(os.getenv("NBA_INJURY_MAX_AGE_H", "3"))   # card: newest injury data older -> STALE
 # Nightly pick_snapshots job (DECISIONS.md D15). ON since 2026-11-25 (migration 011 applied); NBA_PICK_SNAPSHOTS=0 disables.
 PICK_SNAPSHOTS_ENABLED = os.getenv("NBA_PICK_SNAPSHOTS", "1") == "1"
+# Nightly sleeper_snapshots job (Phase 2, DECISIONS.md D35). OFF until migration 012 is applied: NBA_SLEEPER_SNAPSHOTS=1.
+SLEEPER_SNAPSHOTS_ENABLED = os.getenv("NBA_SLEEPER_SNAPSHOTS", "") == "1"
 
 # Red-run rules (docs/BUILD_PLAN.md, trust layer item 4)
 RED_MIN_DURATION_S = 2.0
@@ -110,3 +112,22 @@ def _card_weights() -> tuple[float, float]:
 
 
 CARD_HIST_WEIGHT, CARD_NO_MARKET_SHRINK = _card_weights()
+
+
+def _sleeper_gap() -> dict:
+    """config/model.yaml sleeper_gap (Phase 2): max_spread, min_gap, Omed's optional payouts table."""
+    import yaml
+    g = (yaml.safe_load(MODEL_YAML.read_text()) or {}).get("sleeper_gap") or {}
+    for k in ("max_spread", "min_gap"):
+        v = g.get(k)
+        if not isinstance(v, (int, float)) or not 0 <= v < 1:
+            raise ValueError(f"{MODEL_YAML}: sleeper_gap.{k} must be a number in [0, 1), got {v!r}")
+    payouts = {int(n): float(x) for n, x in (g.get("payouts") or {}).items()}
+    if any(n < 2 or x <= 1 for n, x in payouts.items()):
+        raise ValueError(f"{MODEL_YAML}: sleeper_gap.payouts must map legs >= 2 to a payout > 1")
+    as_of = g.get("payouts_as_of")
+    return {"max_spread": float(g["max_spread"]), "min_gap": float(g["min_gap"]), "payouts": payouts,
+            "payouts_as_of": str(as_of) if as_of else None}
+
+
+SLEEPER_GAP = _sleeper_gap()

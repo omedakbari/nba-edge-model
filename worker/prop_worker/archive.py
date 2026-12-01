@@ -26,6 +26,7 @@ Targets (cutoff default):
   prizepicks     quote_history PrizePicks rows closed before the cutoff (3 days ago: those lines are settled)
   quote_history  quote_history rows closed before the cutoff (21 days ago)
   snapshots      kalshi_pick_snapshots for slates before the cutoff (21 days ago)
+  sleeper_snapshots  sleeper_pick_snapshots for slates before the cutoff (21 days ago; Phase 2, D35)
   game_logs      game_logs for games before the start of LAST season (2025-10-01 in 2026-27). The card and the replay
                  read only from last season on (slate.py h2h_since, replay.build); training reads data/nba_edge.db.
 The replay reads archived quote_history and snapshot rows back from data/archive/ (archive_rows), so no history
@@ -55,7 +56,8 @@ DB_CAP_MB = 500
 VACUUM_HOURS_ET = (4, 10)            # [04:00, 10:00) ET: ingest is idle 01:00-09:00 ET and the nightly usually
                                      # starts hours late; a job still running is checked separately
 VACUUM_SAFETY_MB = 20                # keep this much of the quota free during a rewrite
-VACUUM_TABLES = ("kalshi_quotes", "book_quotes", "game_logs", "quote_history", "kalshi_pick_snapshots")
+VACUUM_TABLES = ("kalshi_quotes", "book_quotes", "game_logs", "quote_history", "kalshi_pick_snapshots",
+                 "sleeper_pick_snapshots")
 RUNNING_RECENT_MIN = 60
 
 
@@ -78,6 +80,10 @@ TARGETS: dict[str, tuple[Spec, ...]] = {
     "snapshots": (Spec("kalshi_pick_snapshots", "kalshi_pick_snapshots t",
                        "t.sport = %(sport)s and t.slate_date < %(cutoff)s::date",
                        ("sport", "slate_date", "ticker"), ("text", "date", "text"), "t.slate_date"),),
+    "sleeper_snapshots": (Spec("sleeper_pick_snapshots", "sleeper_pick_snapshots t",
+                               "t.sport = %(sport)s and t.slate_date < %(cutoff)s::date",
+                               ("sport", "slate_date", "game_id", "player_key", "stat", "side"),
+                               ("text", "date", "bigint", "text", "text", "text"), "t.slate_date"),),
     "game_logs": (Spec("game_logs", "game_logs t join games g on g.game_id = t.game_id",
                        "t.sport = %(sport)s and g.game_date < %(cutoff)s::date",
                        ("sport", "game_id", "player_id"), ("text", "bigint", "bigint"), "g.game_date"),),
@@ -402,6 +408,9 @@ def vacuum(conn, tables=VACUUM_TABLES, confirm: bool = False, now: datetime | No
     out(f"database {size:.1f} MB of {DB_CAP_MB} ({DB_CAP_MB - size:.1f} MB free)")
     code = 0
     for t in tables:
+        if conn.execute("select to_regclass(%s)", (f"public.{t}",)).fetchone()[0] is None:
+            out(f"  {t}: not in this database yet, skipped")
+            continue
         tmb = _table_mb(conn, t)
         free = DB_CAP_MB - _db_mb(conn)
         if tmb + VACUUM_SAFETY_MB > free:

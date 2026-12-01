@@ -443,6 +443,7 @@ def main(argv=None, conn=None, log_conn=None) -> int:
                                           h2h_since=date.fromisoformat(info["h2h_since"]), now=live, cal=cal)
             excluded = stats.pop("excluded")
             ladders = stats.pop("ladders")
+            gaps = stats.pop("sleeper_gap")
             from .jobs.injuries import is_two_way
             excluded += [{"player": u["name"], "player_id": None, "team": u["team"], "game": "", "stat": "",
                           "venue": "",  "line": None,
@@ -454,14 +455,14 @@ def main(argv=None, conn=None, log_conn=None) -> int:
                          for u in info["injury"]["unmatched"]]
             shown, cut = card.shortlist(rows)
             text = card.render(shown, cut, slate=d.isoformat(), stats=stats, excluded=excluded,
-                               injury=info["injury"], calibration=cal.label())
+                               injury=info["injury"], calibration=cal.label(), gaps=gaps)
             print(text)
             if args.out:
                 Path(args.out).parent.mkdir(parents=True, exist_ok=True)
                 Path(args.out).write_text(text + "\n")
                 Path(args.out).with_suffix(".json").write_text(json.dumps(
                     card.to_dict(shown, cut, slate=d.isoformat(), stats=stats, excluded=excluded,
-                                 injury=info["injury"], calibration=cal.label(), ladders=ladders),
+                                 injury=info["injury"], calibration=cal.label(), ladders=ladders, gaps=gaps),
                     default=str, indent=1) + "\n")
             if cal.missing:
                 warn(f"card: calibration artifact missing ({cal.path}); Kalshi legs withheld "
@@ -470,11 +471,12 @@ def main(argv=None, conn=None, log_conn=None) -> int:
                 warn(why, step="Prop card")
             if args.log:
                 from .bets import log_card
+                logged = card.merge_for_ledger(shown, card.gap_rows(gaps["shown"]))   # Phase 2: gap legs too
                 if log_conn is not None:
-                    counts = log_card(log_conn, d, shown, now=now)
+                    counts = log_card(log_conn, d, logged, now=now)
                 else:
                     with connect() as w:
-                        counts = log_card(w, d, shown, now=now)
+                        counts = log_card(w, d, logged, now=now)
                 print("bets ledger: " + ", ".join(f"{v} {k}" for k, v in counts.items()), file=sys.stderr)
             if not info["games"]:
                 print(f"no games on {d}", file=sys.stderr)

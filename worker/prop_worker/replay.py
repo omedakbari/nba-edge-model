@@ -193,15 +193,23 @@ def rows_for_slate(d: date, s: dict, quotes: list[tuple], kind: str, history: di
     return out
 
 
+def pick_quotes(conn, gids: list[int], pick: datetime) -> tuple[list[tuple], list[tuple], list[tuple]]:
+    """(intraday, archived, opening) Kalshi quotes in effect at pick time. A game uses intraday quotes if it has
+    any, else its archived snapshot, else opening prices first seen before pick (game-level precedence).
+    Shared by build() and the Sleeper-gap backtest (sleeper_gap.backtest)."""
+    intra = intraday_quotes(conn, gids, pick)
+    have = {q[0] for q in intra}
+    archived = [q for q in archived_quotes(conn, gids) if q[0] not in have]
+    have |= {q[0] for q in archived}
+    opening = [q for q in opening_quotes(conn, gids, pick) if q[0] not in have]
+    return intra, archived, opening
+
+
 def build(conn, since: date, until: date) -> list[dict]:
     rows: list[dict] = []
     for d, s in sorted(slates(conn, since, until).items()):
         gids = list(s["games"])
-        intra = intraday_quotes(conn, gids, s["pick"])
-        have = {q[0] for q in intra}
-        archived = [q for q in archived_quotes(conn, gids) if q[0] not in have]
-        have |= {q[0] for q in archived}
-        opening = [q for q in opening_quotes(conn, gids, s["pick"]) if q[0] not in have]
+        intra, archived, opening = pick_quotes(conn, gids, s["pick"])
         pids = sorted({q[1] for q in intra + archived + opening})
         if not pids:
             continue

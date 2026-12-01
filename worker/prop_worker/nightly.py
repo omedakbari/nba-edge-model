@@ -1,6 +1,6 @@
 """Nightly (6am ET): finish last night's box scores, validate them, prune quotes, grade picks and bets.
 
-Run:  python -m prop_worker.nightly [--jobs schedule,boxscores,box_refresh,validate,pick_snapshots,prune,grade,bets]
+Run:  python -m prop_worker.nightly [--jobs schedule,boxscores,box_refresh,validate,pick_snapshots,sleeper_snapshots,prune,grade,bets]
                                      [--from-et-hour 6] [--no-alert]
 
 schedule + boxscores first so games that ended after the last 1am ingest run are loaded before the
@@ -18,7 +18,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .jobs import bets_grade, boxscores, grade, pick_snapshots, prune, schedule, validate
+from .jobs import bets_grade, boxscores, grade, pick_snapshots, prune, schedule, sleeper_snapshots, validate
 from .runner import run_all
 from .schedule_window import at_hour
 from . import config
@@ -29,8 +29,9 @@ JOBS = {"schedule": schedule.run, "boxscores": boxscores.run,
         "box_refresh": boxscores.refresh_run,          # BEFORE validate: ESPN's stat corrections (D23)
         "validate": validate.run,
         "pick_snapshots": pick_snapshots.run,          # BEFORE prune: archive pick-time Kalshi prices (D15)
+        "sleeper_snapshots": sleeper_snapshots.run,    # BEFORE prune: pick-time Sleeper lines (D35; off until 012)
         "prune": prune.run, "grade": grade.run, "bets": bets_grade.run}
-NIGHTLY_ONLY = ("box_refresh", "validate", "pick_snapshots", "prune", "grade", "bets")       # schedule/boxscores also run every ingest
+NIGHTLY_ONLY = ("box_refresh", "validate", "pick_snapshots", "sleeper_snapshots", "prune", "grade", "bets")       # schedule/boxscores also run every ingest
 
 
 def ran_since(since) -> bool:

@@ -51,6 +51,7 @@ from zoneinfo import ZoneInfo
 
 from . import config
 from . import injury_status as injury_rules
+from . import sleeper_gap
 from .calibration import Calibrator
 from .hitrates import GameLine, _rate, hit_rates, played, stat_value
 
@@ -211,6 +212,9 @@ def build_rows(props, *, before: date, season_start: date, h2h_since: date, now:
     excluded: list[dict] = []
     rows: list[Row] = []
     ladders: list[dict] = []
+    gap_cands: list[dict] = []
+    gap_unmapped: list[dict] = []
+    gap_rejected: list[dict] = []
     seen_all = [b["seen"] for p in props for b in p.books.values() if b.get("seen")]
     seen_all += [k["seen"] for p in props for k in getattr(p, "kalshi_all", p.kalshi) if k.get("seen")]
     newest_seen = max(seen_all) if seen_all else None
@@ -239,6 +243,10 @@ def build_rows(props, *, before: date, season_start: date, h2h_since: date, now:
             continue
         games = getattr(p, "games", [])
         last10 = last_values(games, p.stat, before)
+        g_c, g_u, g_r = sleeper_gap.legs_for(p, fresh_after)       # Phase 2 block (sleeper_gap.py)
+        gap_cands += g_c
+        gap_unmapped += g_u
+        gap_rejected += g_r
 
         def rates(line):
             return hit_rates(games, p.stat, line, before=before, season_start=season_start, opp=p.opp,
@@ -318,7 +326,36 @@ def build_rows(props, *, before: date, season_start: date, h2h_since: date, now:
                                           before=before, season_start=season_start, opp=p.opp, h2h_since=h2h_since)))
     stats["excluded"] = excluded
     stats["ladders"] = ladders
+    g = config.SLEEPER_GAP
+    stats["sleeper_gap"] = {"shown": sleeper_gap.select(gap_cands, g["min_gap"]), "candidates": len(gap_cands),
+                            "unmapped": gap_unmapped, "rejected": gap_rejected,
+                            "min_gap": g["min_gap"], "max_spread": g["max_spread"],
+                            "card_breakevens": sleeper_gap.card_breakevens(g["payouts"]),
+                            "payouts_warning": sleeper_gap.payouts_stale(g["payouts_as_of"], before, g["payouts"])}
     return rows, stats
+
+
+def gap_rows(shown: list[dict]) -> list[Row]:
+    """Sleeper-gap legs as ledger rows: p = the Kalshi fair p for the side, gap and breakeven in the note."""
+    return [Row(c["tip"], c["game"], c["player"], c["stat"], "sleeper", c["side"], c["line"], c["fair"],
+                flags=sleeper_gap.note(c), player_id=c["player_id"], team=c["team"], mid=c["fair"], edge=c["gap"])
+            for c in shown]
+
+
+def merge_for_ledger(card_rows: list[Row], gaps: list[Row]) -> list[Row]:
+    """The ledger keys a leg by (platform, player, stat, side, line), so a gap leg and a card Sleeper leg on the same
+    pick share one row. The gap version is logged (p = Kalshi fair p, as Phase 2 asks) and the card's own p goes
+    into the note as card_p=."""
+    def key(r):
+        return (r.platform, r.player_id, r.stat, r.side.lower(), float(r.line))
+    card_by = {key(r): r for r in card_rows}
+    out = [r for r in card_rows if key(r) not in {key(g) for g in gaps}]
+    for g in gaps:
+        c = card_by.get(key(g))
+        if c is not None:
+            g.flags = list(g.flags) + [f"card_p={c.p:.4f}"] + [f for f in c.flags if f not in g.flags]
+        out.append(g)
+    return out
 
 
 def ladder(p, strikes: list[dict], rates, cal: Calibrator, fresh_after) -> dict:
@@ -368,7 +405,8 @@ def _cents(v: float) -> str:
 
 
 def to_dict(rows: list[Row], cut: int, *, slate: str, stats: dict, excluded: list[dict] | None = None,
-            injury: dict | None = None, calibration: str | None = None, ladders: list[dict] | None = None) -> dict:
+            injury: dict | None = None, calibration: str | None = None, ladders: list[dict] | None = None,
+            gaps: dict | None = None) -> dict:
     """Same shortlist as render(), structured for the dashboard (data/cards/<date>.json)."""
     legs = [{"tip": r.tip.isoformat() if r.tip else None, "tip_pt": _tip(r.tip).strip(), "game": r.game,
              "player": r.player, "player_id": r.player_id, "team": r.team, "opp": r.opp,
@@ -385,7 +423,56 @@ def to_dict(rows: list[Row], cut: int, *, slate: str, stats: dict, excluded: lis
     return {"slate": slate, "research_only": True, "stake": 0, "shown": len(rows), "cut": cut,
             "stats": {k: v for k, v in stats.items() if k not in ("excluded", "ladders")}, "legs": legs,
             "kalshi_ladders": list(ladders or []),
+            "sleeper_gaps": _gaps_json(gaps),
             "excluded": list(excluded or []), "injury": injury, "calibration": calibration}
+
+
+def _gaps_json(gaps: dict | None) -> dict | None:
+    if gaps is None:
+        return None
+    tip = lambda c: {**c, "tip": c["tip"].isoformat() if c.get("tip") else None, "tip_pt": _tip(c.get("tip")).strip(),  # noqa: E731
+                     "stat": STAT_LABEL.get(c["stat"], c["stat"])}
+    return {**gaps, "shown": [tip(c) for c in gaps["shown"]], "unmapped": [tip(c) for c in gaps["unmapped"]],
+            "rejected": [tip(c) for c in gaps["rejected"]]}
+
+
+def _reason_key(reason: str) -> str:
+    """Group unmapped / rejected reasons for the one-line count ('wide Kalshi spread 9c (> 6c)' -> 'wide Kalshi spread')."""
+    for prefix, label in (("whole-number line", "whole-number Sleeper line"), ("no Kalshi strike", "no Kalshi strike at the line"),
+                          ("wide Kalshi spread", "wide Kalshi spread"), ("no usable Sleeper price", "no Sleeper price"),
+                          ("Kalshi doesn't list", "stat not on Kalshi")):
+        if reason.startswith(prefix):
+            return label
+    return reason
+
+
+def gap_lines(gaps: dict | None) -> list[str]:
+    """The card's 'Sleeper gaps' block."""
+    if not gaps:
+        return []
+    out = ["", f"SLEEPER GAPS (research only, NOT validated: the backtest has 2 slates of real pick-time prices; see the "
+               f"scoreboard): "
+               f"Kalshi fair p for the side - the Sleeper pick's breakeven "
+               f">= {gaps['min_gap'] * 100:.0f}c; Kalshi spread <= {gaps['max_spread'] * 100:.0f}c, quotes <= "
+               f"{sleeper_gap.STALE_MIN} min old; 1 prop per player, <= {sleeper_gap.MAX_PER_GAME} per game"]
+    if gaps.get("payouts_warning"):
+        out.append(f"  ! {gaps['payouts_warning']}")
+    head = f"  {'tip PT':<6} {'game':<7} {'player':<24} {'stat':<4} {'side':<5} {'line':>5} {'slp':>5} {'be':>5} {'fair':>5} {'gap':>6}  kalshi"
+    out += [head, "  " + "-" * (len(head) - 2)]
+    for c in gaps["shown"]:
+        out.append(f"  {_tip(c['tip']):<6} {c['game'][:7]:<7} {c['player'][:24]:<24} {STAT_LABEL.get(c['stat'], c['stat']):<4} "
+                   f"{c['side'].upper():<5} {c['line']:>5g} {c['sleeper_price']:>+5d} {c['breakeven']:>5.3f} "
+                   f"{c['fair']:>5.3f} {c['gap'] * 100:>+5.1f}c  {c['strike']}+ {_cents(c['yes_ask'])}/{_cents(c['no_ask'])}")
+    if not gaps["shown"]:
+        out.append("  (no Sleeper leg clears the gap)")
+    reasons: dict[str, int] = {}
+    for r in gaps["unmapped"] + gaps["rejected"]:
+        k = _reason_key(r["reason"])
+        reasons[k] = reasons.get(k, 0) + 1
+    out.append(f"  {len(gaps['shown'])} shown of {gaps['candidates']} usable sides; "
+               f"{len(gaps['unmapped'])} unmapped, {len(gaps['rejected'])} rejected"
+               + (": " + ", ".join(f"{n} {k}" for k, n in sorted(reasons.items(), key=lambda x: -x[1])) if reasons else ""))
+    return out
 
 
 def _excluded_lines(excluded: list[dict], injury: dict | None) -> list[str]:
@@ -411,7 +498,7 @@ def _excluded_lines(excluded: list[dict], injury: dict | None) -> list[str]:
 
 
 def render(rows: list[Row], cut: int, *, slate: str, stats: dict, excluded: list[dict] | None = None,
-           injury: dict | None = None, calibration: str | None = None) -> str:
+           injury: dict | None = None, calibration: str | None = None, gaps: dict | None = None) -> str:
     head = (f"{'tip PT':<6} {'game':<7} {'player':<24} {'stat':<4} {'side':<5} {'line':>5} {'p':>4} {'raw':>4} "
             f"{'price/max':>9}  flags")
     out = [f"CARD {slate}  RESEARCH-ONLY (UNVALIDATED): hand-set formulas, not backtested, stake $0",
@@ -433,5 +520,6 @@ def render(rows: list[Row], cut: int, *, slate: str, stats: dict, excluded: list
                f"{stats.get('team_mismatch', 0)} team mismatch")
     out.append("price/max: Kalshi ask / most to pay (p - 5c). slp = Sleeper pick'em leg. "
                "slp soft/hard: Sleeper line easier/harder than consensus for this side.")
+    out += gap_lines(gaps)
     out += _excluded_lines(list(excluded or []), injury)
     return "\n".join(out)

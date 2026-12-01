@@ -246,6 +246,13 @@ and a written verdict.
 ## Phase 4: let the data talk (no code)
 
 - Weekly: calibration refit + scoreboard. Omed brings the scoreboard to the review chat.
+- Weekly (from ~12-08): archive and delete quote rows older than 21 days, two targets in turn (D32):
+  `PYTHONPATH=worker ./venv/bin/python -m prop_worker.archive export quote_history`, then `delete` (dry run), then
+  `delete --confirm` on the newest `data/archive/quote_history/*/`; the same three steps for `snapshots`.
+- Monthly, between 04:00 and 10:00 ET: `PYTHONPATH=worker ./venv/bin/python -m prop_worker.archive vacuum`
+  (dry run), then `vacuum --confirm` (D33). Prune's daily compaction deletes intraday quotes, and plain VACUUM
+  only marks that space reusable; it never returns it to the 500 MB quota. On 12-01, VACUUM FULL took kalshi_quotes
+  from 99.8 to 47 MB and the database from 307.6 to ~155 MB. The Scoreboard health tile shows the size and growth.
 - Decision point at **≥ 30 slates of Kalshi history** (about mid-December): keep, change or drop each source,
   based only on the scoreboard rule above and CLV.
 - Until a source passes the gate, the model is a research tool. Bet sizes don't go up on the strength of hit
@@ -260,5 +267,5 @@ and a written verdict.
 | 0 Hygiene | done (checkpoint A) | 2026-12-01 | D23 box_refresh + D23 update (no data lost since 11-25; 11-26 = no games), D24 CI. Refit 12-01: 18 slates (11-11..11-29), n_region 16,396, still yellow (< 20 slates). Merged to main 1e179c4 |
 | 1 Scoreboard | done (checkpoint B) | 2026-12-01 | D25-D30. Held out 11-18..11-29 (1,053 player-games, 11 slates): nothing beats market; card_cal Δ log loss +0.0005 [+0.0000, +0.0009]. Raw-rule legs: 386, ROI −2.5%, CLV +0.38¢ [−0.03, +0.77]. Sleeper ledger: 43 legs with a mid, card worse than market (n.s.). Empty-book quotes out of scoreboard and fit (D26, D30) |
 | 1.5 DB space | built (checkpoint B.5); Omed runs the archive/delete/vacuum steps | 2026-12-01 | D31-D33. Preview: PrizePicks 12,033 rows, game_logs 2019-25 111,960 rows (~39 MB); quote_history/snapshots age out from 12-02 (weekly). Expected ~205-225 MB after VACUUM FULL. Suites: root 776 passed / 2 skipped (incl. 475 worker), worker 475 |
-| 2 Sleeper gaps | not started | | |
+| 2 Sleeper gaps | built (checkpoint C); first backtest RETRACTED in review | 2026-12-01 | D34-D36 + D35 update. Breakeven = per-pick Sleeper price. The opening-price backtest (41 legs, +0.141) was an artifact: Sleeper repriced all 41 before tip, 38 against us. Valid backtest = 642 sides on 2 slates of real pick-time prices: 0 legs at gap >= 2c; Kalshi vs Sleeper no-vig Δ LL −0.0013 [−0.0030, +0.0004] (n.s.). Evidence must come from the forward archive (`sleeper_snapshots`, OFF until migration 012 + NBA_SLEEPER_SNAPSHOTS=1). Suites: root 798 passed / 2 skipped (incl. 493 worker), worker 493 |
 | 3 Projection v2 | not started | | |
