@@ -12,12 +12,17 @@ Sources and rules:
   Grading       catch-up lag (src/utils/grading.py) -> yellow; worker grade/bets jobs
   Calibration   card calibration artifact health (missing -> red, stale/thin -> yellow)
   Daily run     the last run_daily exit: 0 green, 3 (WARN) yellow, anything else red
+  Scoreboard    newest data/scoreboard/*.json (src/evaluation/scoreboard.py): card_cal's log-loss difference vs the
+                Kalshi price with its 90% interval (information, not a colour), plus the Supabase database size from
+                prune: yellow from 400 MB, red at the 500 MB cap; missing scoreboard -> unknown, > 8 days old -> yellow
 """
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 
 RANK = {'green': 0, 'yellow': 1, 'red': 2, 'unknown': 1}
+SCOREBOARD_MAX_AGE_DAYS = 8          # weekly scoreboard (docs/EDGE_V2_PLAN.md Phase 4) plus a day of slack
+DB_YELLOW_MB, DB_CAP_MB = 400, 500
 
 
 def worst(*levels: str) -> str:
@@ -38,7 +43,8 @@ def _tile(source: str, level: str, last: str | None, detail: str) -> dict:
 
 def sources(*, health: dict, today: date, local_max_game_date: str | None, card: dict | None,
             feed_lines: list[str], grading_lag: list[str], team_last_graded: str | None,
-            calibration_warnings: list[str], calibration_fit: str | None, run: dict | None) -> list[dict]:
+            calibration_warnings: list[str], calibration_fit: str | None, run: dict | None,
+            scoreboard: dict | None = None) -> list[dict]:
     out = []
     jobs_ok = health.get('ok', False)
 
@@ -82,7 +88,46 @@ def sources(*, health: dict, today: date, local_max_game_date: str | None, card:
         out.append(_tile('Daily run', level, run.get('started') if code in (0, 3) else None,
                          {0: 'OK', 3: 'finished with warnings', None: 'running'}.get(code, f'exit {code}')
                          + (' (dry run)' if run.get('dry') else '')))
+    out.append(scoreboard_tile(scoreboard, health.get('db') if jobs_ok else None, today))
     return out
+
+
+def db_line(db: dict | None) -> tuple[str | None, str]:
+    """(level, text) for the database size readout."""
+    if not db:
+        return None, 'DB size unknown (no prune run in 14 days)'
+    mb = db['mb']
+    level = 'red' if mb >= DB_CAP_MB else 'yellow' if mb >= DB_YELLOW_MB else 'green'
+    text = f"DB {mb:.0f} MB of {DB_CAP_MB}"
+    if db.get('mb_per_day') is not None:
+        text += f" ({db['mb_per_day']:+.1f} MB/day"
+        if db.get('yellow_on') and mb < DB_YELLOW_MB:
+            text += f"; {DB_YELLOW_MB} MB ~{db['yellow_on']}"
+        if db.get('full_on'):
+            text += f"; full ~{db['full_on']}"
+        text += ")"
+    if level != 'green':
+        text += ' — prune is red above 400 MB; trim tables before the cap' if level == 'yellow' else ' — AT THE CAP'
+    return level, text
+
+
+def scoreboard_tile(sb: dict | None, db: dict | None, today: date) -> dict:
+    db_level, db_text = db_line(db)
+    h = (sb or {}).get('headline')
+    if not h:
+        return _tile('Scoreboard', worst('unknown', db_level), None,
+                     'no scoreboard yet: run `./venv/bin/python -m src.evaluation.scoreboard --fetch`; ' + db_text)
+    gen = h.get('generated')
+    age = (today - date.fromisoformat(gen[:10])).days if gen else None
+    level = 'yellow' if age is None or age > SCOREBOARD_MAX_AGE_DAYS else 'green'
+    if h.get('d_log_loss') is None:
+        verdict = 'no held-out rows'
+    else:
+        verdict = (f"{h['source']} vs market Δ log loss {h['d_log_loss']:+.4f} [{h['lo']:+.4f}, {h['hi']:+.4f}]: "
+                   + ('BEATS the market' if h.get('beats_market') else 'does not beat the market')
+                   + f" ({h.get('player_games', 0):,} player-games, {h.get('slates', 0)} slates)")
+    stale = f"; scoreboard {age} days old" if age is not None and age > SCOREBOARD_MAX_AGE_DAYS else ''
+    return _tile('Scoreboard', worst(level, db_level), gen, f"{verdict}{stale}; {db_text}")
 
 
 ICON = {'green': '✓', 'yellow': '!', 'red': '✕', 'unknown': '?'}

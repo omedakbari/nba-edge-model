@@ -194,7 +194,7 @@ and a written verdict.
 
 | Phase | State | Date | Notes |
 |---|---|---|---|
-| 0 Hygiene | 0a, 0b done; 0c waiting on Omed's refit; data-loss queries waiting on Omed | 2026-12-01 | D23 `box_refresh` (ESPN stat corrections before validate), D24 CI installs requirements-dev.txt. Suites: root 732 passed / 2 skipped (includes the 451 worker tests), worker 451 passed |
-| 1 Scoreboard | not started | | |
+| 0 Hygiene | done (checkpoint A) | 2026-12-01 | D23 box_refresh + D23 update (no data lost since 11-25; 11-26 = no games), D24 CI. Refit 12-01: 18 slates (11-11..11-29), n_region 16,396, still yellow (< 20 slates). Merged to main 1e179c4 |
+| 1 Scoreboard | built; waiting on Omed's `--fetch` run (CLV + ledger) for checkpoint B | 2026-12-01 | D25-D29. Held out 11-18..11-29 (1,053 player-games, 11 slates): nothing beats market; card_cal Δ log loss +0.0005 [+0.0000, +0.0009]. 791 empty-book quotes excluded (D26). Suites: root 753 passed / 2 skipped (incl. 454 worker), worker 454 |
 | 2 Sleeper gaps | not started | | |
 | 3 Projection v2 | not started | | |

@@ -487,9 +487,14 @@ def health_tiles(day: str, state: dict | None) -> list[dict]:
     run = None
     if state is not None:
         run = {"exit": state.get("exit"), "started": state.get("started"), "dry": "DRY RUN:" in (state.get("text") or "")}
+    try:
+        from src.evaluation.scoreboard import latest
+        sb = latest()
+    except Exception:  # noqa: BLE001 — a broken scoreboard file is an 'unknown' tile, not a crash
+        sb = None
     return health_view.sources(health=worker_jobs(), today=today, local_max_game_date=_local_max_game_date(),
                                card=card(day), feed_lines=feed_lines(day), grading_lag=lag, team_last_graded=team_last,
-                               calibration_warnings=cal_warn, calibration_fit=fit, run=run)
+                               calibration_warnings=cal_warn, calibration_fit=fit, run=run, scoreboard=sb)
 
 
 def _health_panel(day: str, state: dict | None) -> None:

@@ -180,10 +180,53 @@ def build(conn, since: date, until: date) -> list[dict]:
     return rows
 
 
-def write_csv(rows: list[dict], path: Path) -> None:
+# ── closing prices: CLV measurement ONLY (docs/EDGE_V2_PLAN.md Phase 1, DECISIONS.md D27) ─────────────────
+# Never read by build(), rows_for_slate() or any fit. src/evaluation/scoreboard.py joins them to the legs the
+# card selected, to compare the pick-time price with the last pre-tip price. A price stored after tip-off
+# (in-game) is never a close: quote_history's close falls back to a post-tip row when a line had none before
+# tip, so closed_at <= tip is required there too.
+
+CLOSE_FIELDS = ["game_id", "player_id", "stat", "line", "close_yes_ask", "close_no_ask", "closed_at", "close_src"]
+
+CLOSE_INTRADAY_SQL = """
+    select m.game_id, m.player_id, m.stat, m.line, q.yes_ask, q.no_ask, q.fetched_at
+    from kalshi_markets m join games g on g.game_id = m.game_id
+    join lateral (select yes_ask, no_ask, fetched_at from kalshi_quotes k
+                  where k.sport = m.sport and k.ticker = m.ticker and k.fetched_at <= g.start_time
+                  order by k.fetched_at desc, k.id desc limit 1) q on true
+    where m.sport = %(s)s and m.market_kind = 'player_prop' and m.game_id = any(%(g)s)
+      and m.player_id is not null and m.line is not null"""
+
+CLOSE_HISTORY_SQL = """
+    select h.game_id, h.player_id, h.stat, h.line, h.close_over, h.close_under, h.closed_at
+    from quote_history h join games g on g.game_id = h.game_id
+    where h.sport = %(s)s and h.venue = 'kalshi' and h.game_id = any(%(g)s) and h.player_id is not null
+      and h.line is not null and h.stat = any(%(stats)s) and h.closed_at <= g.start_time"""
+
+
+def closing_quotes(conn, gids: list[int]) -> list[tuple]:
+    """(game_id, player_id, stat, line, yes_ask, no_ask, closed_at, src): last price at or before each game's
+    tip. Live kalshi_quotes win over compacted quote_history for the same strike."""
+    params = {"s": config.SPORT, "g": gids, "stats": list(STATS)}
+    live = [(*r, "intraday") for r in conn.execute(CLOSE_INTRADAY_SQL, params).fetchall()]
+    have = {r[:4] for r in live}
+    hist = [(*r, "history") for r in conn.execute(CLOSE_HISTORY_SQL, params).fetchall() if r[:4] not in have]
+    return live + hist
+
+
+def build_close(conn, since: date, until: date) -> list[dict]:
+    out = []
+    for d, s in sorted(slates(conn, since, until).items()):
+        for gid, pid, stat, line, ya, na, at, src in closing_quotes(conn, list(s["games"])):
+            out.append({"game_id": gid, "player_id": pid, "stat": stat, "line": _f(line), "close_yes_ask": _f(ya),
+                        "close_no_ask": _f(na), "closed_at": at.isoformat() if at else None, "close_src": src})
+    return out
+
+
+def write_csv(rows: list[dict], path: Path, fields: list[str] = FIELDS) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=FIELDS)
+        w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()
         w.writerows(rows)
 
@@ -193,18 +236,25 @@ def main(argv=None, conn=None) -> int:
     ap.add_argument("--since", type=date.fromisoformat, default=date(2026, 10, 1))
     ap.add_argument("--until", type=date.fromisoformat, default=None, help="default: yesterday (ET)")
     ap.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[2] / "data/calibration/kalshi_replay.csv")
+    ap.add_argument("--close-out", type=Path, default=None,
+                    help="instead of the replay, write pre-tip closing prices (CLV only) to this CSV")
     args = ap.parse_args(argv)
     from .util import slate_date, utcnow
     until = args.until or slate_date(utcnow()) - timedelta(days=1)
+    fn = build_close if args.close_out else build
     try:
         if conn is not None:
-            rows = build(read_only(conn), args.since, until)
+            rows = fn(read_only(conn), args.since, until)
         else:
             with connect() as c:
-                rows = build(read_only(c), args.since, until)
+                rows = fn(read_only(c), args.since, until)
     except Exception as exc:  # noqa: BLE001
         print(redact(f"replay failed: {type(exc).__name__}: {exc}"), file=sys.stderr)
         return 1
+    if args.close_out:
+        write_csv(rows, args.close_out, CLOSE_FIELDS)
+        print(f"{len(rows)} closing prices -> {args.close_out}")
+        return 0
     write_csv(rows, args.out)
     print(f"{len(rows)} replayed strikes -> {args.out}")
     return 0

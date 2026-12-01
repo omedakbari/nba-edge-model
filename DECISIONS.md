@@ -200,3 +200,63 @@ the ingest and nightly venv caches. `.github/workflows/tests.yml` installs the d
 files, and it also triggers on `src/models/calibration.py` and `config/**`, which those tests depend on. pgserver
 comes along with the dev file. It's unused in CI, because conftest prefers TEST_DATABASE_URL. Proof: a fresh Python 3.12
 venv with only `requirements-dev.txt` passes all 451 worker tests.
+
+**D23 update (checkpoint A, 2026-12-01).** `box_refresh` does not replace the 798caa8 recheck queue; the two cover
+different time windows. `box_refresh` re-downloads one night (last night) for every player, before validate. The
+recheck queue re-downloads, one night later, only the cells validate still found in dispute *after* the refresh.
+That is ESPN's slower corrections, the Rupert 11-28 stl 2→1 kind. Both write through the same game_logs update and
+`bets.regrade`. When `box_refresh` corrects a cell that already has an open recheck, it closes the recheck, so a
+correction isn't reported twice. No dead code. The two 11-29 rechecks (Conley ast, Diawara blk) are still open and
+will be corrected by the 12-01 nightly's recheck. Data loss since 11-25, checked read-only in Supabase: every slate
+with games has pick-time snapshots (11-22 1,456 · 11-23 2,259 · 11-24 704 · 11-25 2,001 · 11-27 2,779 · 11-28 1,072
+· 11-29 2,299 · 11-30 1,612). `pick_snapshots` ran before `prune` on every day. 11-26 (Thanksgiving) has no games
+in `games` and none on ESPN's scoreboard, so it isn't lost data. Slates 11-11 → 11-21 only have opening prices. They
+were compacted before the archive existed (known, D15).
+
+## Edge v2, Phase 1: the scoreboard (2026-12-01)
+
+**D25. The scoreboard scores the card region, walk-forward.** `src/evaluation/scoreboard.py`. Rows are every
+(strike, side) where the card's raw p is above the side's ask: every side the card could ever pick, and the rows
+`card_cal` is fit on. Every source is scored on the same rows: `market` (side mid), `card_raw`, `hist_only` and
+`card_cal`. `hist_only` is the Kalshi card's own history term, (h10+0.5)/(n10+1). It isn't `p_hist`, which is the
+Sleeper formula (L10+L15+season). The shipped calibration map is fit on every slate, so scoring it on those slates is
+in-sample. `card_cal` is therefore walk-forward: each slate is scored by a logit2 map (`calibration.fit_kalshi`) fit
+only on earlier slates, starting once 7 slates exist. With history starting 11-11, scoring starts 11-18. Every
+verdict uses only those held-out rows. The shipped map is shown separately, labelled IN-SAMPLE. Log loss clips p at
+1e-4, the same as the calibration report.
+
+**D26. Empty-book Kalshi quotes are excluded from the scoreboard.** 791 of 29,959 replayed strikes (2.6%, on every
+slate) have yes_ask 0 and no_ask 1. That means nothing was for sale, so it isn't a price. Their "mid" of 0 cost the
+market ~9 nats of log loss whenever the strike hit, and that made `card_raw` look better than the market on log
+loss while it was worse on Brier. The scoreboard drops strikes unless both asks are strictly between 0 and 1, and it
+prints the count. None of them was ever selected: with a mid of 0 the card's p is at most the history weight, below
+0.68. **Not changed (Omed's call):** they still enter the calibration fit's card region (`src/models/calibration.py`
+`card_region`), and the live card doesn't reject them explicitly.
+
+**D27. Bootstrap and CLV.** The bootstrap resamples whole player-games (slate date, player), 2,000 draws, seed
+20261201, and reports a percentile 90% interval. Each draw is (sum of cluster sums) / (sum of cluster sizes), so a
+duplicated row inside its own player-game adds nothing (tested). A source "beats market" only when the whole 90%
+interval of Δ log loss AND of Δ Brier is below 0. Closing price = the last Kalshi price stored at or before that
+game's tip, from live `kalshi_quotes` or else `quote_history` with `closed_at <= tip`. Prune's close falls back to an
+in-game row when a line had no pre-tip price, so that filter is required. It's exported only by
+`prop_worker.replay --close-out` into `data/calibration/kalshi_close.csv` and joined only to selected legs for CLV.
+A test poisons every close and checks that no score moves. CLV is reported ask vs ask (what we'd pay at close minus
+what we paid) and mid vs mid, in cents.
+
+**D28. Ledger in the scoreboard.** Graded card legs (Supabase, read-only, cached by `--fetch` to
+`data/calibration/card_ledger.csv`), clustered by (slate date, player). Market = the side mid in the bet note.
+Only legs logged after calibration carry one, so n is reported, and the Sleeper offset is in-sample for these legs.
+There's no Sleeper replay and no timestamped Sleeper no-vig history, so Sleeper can't be scored on held-out rows
+yet (Phase 2's archive is what fixes that).
+
+**D21 update.** Health panel = 10 tiles. The 10th, **Scoreboard**, shows the newest scoreboard's `card_cal` Δ log
+loss vs market with its interval. That's information, not a colour: yellow only if the scoreboard is over 8 days
+old, unknown if there's none. It also shows the Supabase database size from prune's `job_runs.meta.db_mb`, with a
+least-squares growth rate over 14 days and the dates the trend reaches 400 and 500 MB. The tile is yellow from 400 MB
+and red at 500. Note that prune itself goes red above 400 MB, so the nightly turns red at the same moment.
+
+**D29. Database growth (2026-12-01).** 301 MB (prune, MB = 1e6 bytes) on 11-30. Growth is 2.2 MB/day for 11-21 →
+11-29, 3.7 MB/day for 11-21 → 11-30 and 5.5 MB/day over 14 days. At those rates the database reaches 400 MB between
+12-18 and 01-27, and 500 MB between 01-05 and 03-14. Every rate fills it before the regular season ends in mid-April.
+The biggest tables are kalshi_quotes 95 MB, book_quotes 87 MB, game_logs 50 MB and quote_history 23 MB. Not acted on
+yet; deciding what to trim is Omed's call.

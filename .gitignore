@@ -88,3 +88,6 @@ data/runs/
 # Kalshi replay for card calibration: private, rebuilt by `python -m src.models.calibration --refit`
 # (user backup in ~/data/backups). Never in the public repo.
 data/calibration/
+# Scoreboard reports (src/evaluation/scoreboard.py): embed replay and ledger aggregates. Its closing-price and
+# ledger caches live in data/calibration/ (above).
+data/scoreboard/

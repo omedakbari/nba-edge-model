@@ -108,3 +108,32 @@ def test_cli_writes_csv(slate, pg, tmp_path):
     assert lines[0].split(",") == replay.FIELDS and len(lines) == 4
     pg.rollback()
     pg.read_only = False
+
+
+# ── closing prices (CLV only, docs/EDGE_V2_PLAN.md Phase 1) ───────────────────
+
+def test_closing_prices_are_the_last_pre_tip_price_never_in_game(slate, pg):
+    _quote(pg, "TA", 0.99, 0.02, TIP + timedelta(minutes=10))        # in-game: never a close
+    pg.execute("update quote_history set closed_at = %s where player_id = %s",
+               (TIP + timedelta(hours=2), slate["d"]))                # D's close was stored after its tip
+    pg.commit()
+    close = {r["player_id"]: r for r in replay.build_close(pg, D, D)}
+    assert (close[slate["a"]]["close_yes_ask"], close[slate["a"]]["close_no_ask"]) == (0.95, 0.06)
+    assert close[slate["a"]]["close_src"] == "intraday"
+    assert (close[slate["c"]]["close_yes_ask"], close[slate["c"]]["close_no_ask"]) == (0.99, 0.02)
+    assert close[slate["c"]]["close_src"] == "history"
+    assert slate["d"] not in close
+
+
+def test_closing_prices_never_change_the_replay(slate, pg):
+    before = replay.build(pg, D, D)
+    replay.build_close(pg, D, D)
+    assert replay.build(pg, D, D) == before
+
+
+def test_cli_close_out_writes_only_the_close_file(slate, pg, tmp_path):
+    out, close = tmp_path / "r.csv", tmp_path / "c.csv"
+    assert replay.main(["--since", D.isoformat(), "--until", D.isoformat(), "--out", str(out),
+                        "--close-out", str(close)], conn=pg) == 0
+    assert close.exists() and not out.exists()
+    assert close.read_text().splitlines()[0].split(",") == replay.CLOSE_FIELDS
