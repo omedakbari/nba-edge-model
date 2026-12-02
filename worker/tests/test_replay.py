@@ -137,3 +137,20 @@ def test_cli_close_out_writes_only_the_close_file(slate, pg, tmp_path):
                         "--close-out", str(close)], conn=pg) == 0
     assert close.exists() and not out.exists()
     assert close.read_text().splitlines()[0].split(",") == replay.CLOSE_FIELDS
+
+
+def test_keep_dnp_adds_strikes_of_players_who_did_not_play(slate, pg):
+    """Kalshi settles a player prop YES only if the player records N+, so a DNP is a NO (DECISIONS.md D40). The
+    default replay (calibration) still leaves DNPs out; --keep-dnp keeps them with actual 0 and dnp 1."""
+    seed_players(pg, [(6, "F Six", "NYK")])
+    f = pid(pg, "F Six")
+    logs(pg, f, "NYK", [(2 * i + 2, "ATL", 30) for i in range(10)])   # history, but no box score on the night
+    g1 = pg.execute("""select l.game_id from game_logs l join games g using (game_id)
+                       where l.player_id = %s and g.game_date = %s""", (slate["a"], D)).fetchone()[0]
+    _market(pg, g1, f, 24.5, "TF")
+    _quote(pg, "TF", 0.55, 0.47, PICK - timedelta(minutes=20))
+    pg.commit()
+    assert f not in {r["player_id"] for r in replay.build(pg, D, D)}
+    kept = {r["player_id"]: r for r in replay.build(pg, D, D, keep_dnp=True)}
+    assert kept[f]["dnp"] == 1 and kept[f]["actual"] == 0.0 and kept[f]["outcome"] in (0, 1)
+    assert kept[slate["a"]]["dnp"] == 0

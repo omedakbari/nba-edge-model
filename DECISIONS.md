@@ -387,3 +387,131 @@ no-vig price: Δ log loss −0.0013 [−0.0030, +0.0004], not significant.
 **What this means:** there's no evidence for the gap rule yet. It stays display-only, and its ledger legs, logged at
 real current prices, plus the forward `sleeper_snapshots` archive are the only valid tests. Robustness at the
 retracted 1/2/3/4¢ cut-offs is recorded in the review answer for reference only.
+
+## Edge v2, Phase 3: projection engine v2 (2026-12-01)
+
+**D37. Data audit: what the projection may use.** Read-only. Every input is used only where it can be proven knowable
+at pick time (first tip − 60 min):
+- **Box scores:** `data/nba_edge.db` game_logs (NBA.com), 2019-10-22 → 2026-11-29. There's no per-row "known at" time.
+  A game is knowable once it has ended, so only games before D are used (shift-based features). NBA.com stat
+  corrections that land later are a residual risk of ±1 on a few rows. The Supabase copy of 2019-25 is in the Parquet
+  archive and identical.
+- **Absences:** nba_edge.db has no rows for missed games, so games missed and games since return come from the
+  team's schedule before D.
+- **Rest and back-to-backs** come from game dates. **Opponent and team strength and pace** are computed as of D from
+  earlier box scores, shrunk toward the previous season (`config/model.yaml` projection_v2, never fit). The in-season
+  `team_stats` aggregates are not used.
+- **Left out:**
+  - Game spread/total. Opening lines exist for 2019 → 2026-06, but the `game_odds` "pick_time" snapshots for the
+    scored slates were captured before pick for only 86 of 143 games, and 5 slates have none.
+  - The starter flag (ESPN rows only, from 2026-11-09).
+  - Teammate absences in the main model: timestamped injury rows exist only from 2026-11-10 (Supabase `injuries`,
+    append-only, `fetched_at`).
+- **Kalshi prices:** the calibration replay (pick_quotes; rows never overwritten).
+
+**D38. Projection v2 model (§3a–3c).** All selection used train 2019-20..2024-25 and validation 2025-26. The final
+fit is through 2025-26, and 2026-27 is never used to choose or fit anything. Artifact:
+`data/processed/models/projection_v2.json` (+ .pkl).
+- **Minutes:** HistGradientBoosting with absolute-error loss on as-of features. MAE 4.80 vs L10 average 5.21 on
+  2025-26, and **4.64 vs 5.36 on held-out 2026-27** (L5 is 5.20), so Phase 3 continues. Minutes are drawn from
+  the selection fit's out-of-sample 2025-26 residuals by predicted-minutes bucket.
+- **Rates:** three-level empirical-Bayes shrinkage (career → previous season → this season), with strengths fit
+  per stat on 2025-26 Poisson log-likelihood: pts (200, 800, 200), reb (100, 1600, 200), ast (50, 800, 100),
+  fg3m (100, 800, 200). The opponent-allowed × pace adjustment improved validation log-likelihood for all four
+  stats, so it is kept.
+- **Distributions:**
+  - pts: discretized normal with variance 2.6·μ (validation log-likelihood −2.802 vs NB −2.849);
+  - reb/ast/fg3m: negative binomial with dispersion 48 / 29 / 26.
+  P(stat > line) comes from a seeded Monte Carlo (4,000 draws) in which minutes are drawn once per simulated game
+  and shared by every stat (pra = pts + reb + ast).
+
+**D39. Every variant evaluated** (pre-registered; the verdict uses only `main`):
+- `main`: HGB minutes, drawn; opponent/pace on; pts discretized normal; no teammate absences.
+- `fixed_minutes`: minutes not drawn.
+- `l10_minutes`: L10 average minutes with its own residuals.
+- `no_opp`: no opponent/pace adjustment.
+- `nb_pts`: pts as negative binomial.
+- `absence` (A1): trained on realized teammate absences, served only from Out rows fetched before pick.
+- Exploratory checks added after the first results: a market re-calibration baseline (the anchor without the
+  projection term), the DNP-inclusive "unconditional" population, and an availability-vs-projection attribution
+  (D40).
+- All variants score within ~0.002 of each other. Every anchored variant has c between 0.40 and 0.47 with the
+  interval above 0.
+
+**D40. Results, and Kalshi settles a DNP as NO.** *(The DNP = NO premise is wrong; see D41. The DNP-inclusive results below are invalid. The played-only results stand.)*
+- **Why DNPs matter:** Kalshi's rule text is "If [player] records N+ … resolves to Yes", so a DNP resolves **NO**.
+  The played-only replay used since Phase 1 drops 4.5% of tradeable strikes (1,379 from 78 player-games, priced
+  like everyone else at a mean YES of 0.433). That flatters any p that assumes the player plays.
+  `prop_worker.replay --keep-dnp` (default off) keeps them with outcome NO.
+- **Unconditional p:** P(YES) = P(plays) × P(stat > line | plays). P(plays) is the walk-forward play rate of the
+  injury-status class known at pick time.
+- **Held out 11-18 → 11-29 (11 slates)**, with player-game [pg] and slate bootstraps:
+  - **Scoreboard rows (card region):** proj +0.0067 [+0.0022, +0.0111] and proj_mkt +0.0006 [−0.0016, +0.0028].
+    Neither beats the market.
+  - **All strikes, played only:** proj_mkt −0.0029 [−0.0048, −0.0010], but [−0.0081, +0.0008] by slate.
+    Re-calibration alone gives +0.0002, so the gain is the projection term.
+  - **All strikes, DNP included:** p_uncond_mkt −0.0067 [pg −0.0099, −0.0038; slate −0.0124, −0.0021], c = 0.57
+    [0.47, 0.66].
+  - **Attribution:** availability alone (anchored market × P(plays)) −0.0045 [−0.0077, −0.0014]. The projection alone
+    assuming play −0.0038 [−0.0060, −0.0017]. The projection beyond availability −0.0022 [−0.0046, +0.0003] is
+    **not** significant.
+  - **Card region, DNP included:** nothing beats the market (p_uncond_mkt −0.0016 [−0.0051, +0.0020]).
+- **Gate (3e):** the card switches only if proj_mkt beats the market AND card_cal on the scoreboard rows → **refused**.
+  The projection is display-only: `python -m src.models.projection_v2 --slate D` → `data/projections/D.json`
+  (conditional on playing, labelled). The Today board's Projection column falls back to it.
+- **Follow-up, not built:** the Phase 1 scoreboard and the card calibration replay are played-only, which is biased
+  given NO-on-DNP. They should move to the DNP-inclusive replay. Log-loss gains are not profit either: spreads
+  (median 2¢) and fees were not modelled here.
+
+**D41. Kalshi settles a DNP at a fair price, not NO. D40's DNP-inclusive results are INVALID (2026-12-02).**
+- **Evidence (read-only GETs, Kalshi public API):** every player-prop market's `rules_secondary` says "If a player is
+  inactive, or active but never takes the court, the market settles to a fair price. Once a player enters the game
+  the market settles based on the player's [stat] recorded." The `rules_primary` text ("records N+ … resolves to
+  Yes") that D40 relied on is not the whole rule. `kalshi_markets` stores only `rules_primary`, which is how D40
+  missed it.
+- **Settled results:** all 78 DNP player-games in the replay were found: 1,421 markets, all `finalized`, `result`
+  = `scalar`, 1,359 with `expiration_value` "Confirmed DNP". The settlement value was never $0 (min $0.01, mean
+  $0.46). On the 560 replay YES rows they track the pick-time mid (mean mid 0.720 vs mean settle 0.763, corr 0.88,
+  mean |diff| 4.9¢).
+- **Consequences:**
+  - The "unconditional" population (DNP strikes scored as NO) is wrong, and so is everything built on it in D40:
+    p_uncond_mkt −0.0067, c = 0.57, the attribution numbers, and the card-region DNP line. The checkpoint D
+    report's availability result (§5) is invalid.
+  - The played-only results in D37-D40 stand. A fair-price settlement carries no outcome information, so dropping
+    DNP strikes (the Phase 1 replay) is the right population. The scoreboard, the card calibration replay and
+    `replay --keep-dnp` (default off) stay as they are. The D40 follow-up ("move to the DNP-inclusive replay") is
+    cancelled.
+  - **Grading is unchanged.** Kalshi DNP legs grade `void` (P&L 0), and the true P&L is settle − price. The one
+    ledger case, bet 186 (Maxey AST 4+ YES at 77¢, 11-18, card leg, not placed), settled at 78¢: +1¢ before fee,
+    so void is within a cent. Nothing to regrade.
+- **Exploratory (display-only), the availability-only idea with real settlements:** buy NO at the pick-time ask
+  when 1 − mid × P(plays) − no_ask − fee > 0, on the 11 held-out slates (11-18..11-29), two-sided books only, fee
+  0.07·P·(1−P). Result: 3,053 trades, 442 player-games, ROI −4.9%, slate bootstrap [−11.4%, +2.4%]. Under D40's
+  wrong DNP = NO it would have shown +19.0% [+8.1%, +34.1%], so the whole apparent edge was the settlement
+  assumption. Edge thresholds 2¢ and 5¢: −4.6% and −3.9%, both intervals cover 0. Nothing is wired to it.
+- **Code:** only comments and the report label changed (`src/evaluation/projection_v2.py`, `worker/prop_worker/replay.py`,
+  `src/models/projection_v2.py`).
+
+**D42. The nightly gets a second trigger (cron-job.org) and a once-a-day guard on dispatched runs (2026-12-02).**
+- **Why:** GitHub's nightly cron is best effort. In late November the 10:00 UTC run started ~13 h late (11-30:
+  23:06 UTC). On 12-01 neither cron line fired at all, so Omed started one by hand at 21:17 ET. The 16-second green
+  run on 11-30 (23:58 UTC) was the 11:00 UTC cron line exiting "nightly already ran since 06:00 ET": the guard
+  working, not a missing run.
+- **Change:** `.github/workflows/nightly.yml` now passes `--from-et-hour 6` to every run unless the run was started
+  by hand with a job list or with the new `force` input. That covers the schedule and blank workflow_dispatch from
+  cron-job.org (06:05 and 07:05 ET; setup in docs/SCHEDULING.md step 4). The first run at or after 6am ET does the
+  work. Every later run that day exits 0 without touching PropLine. The cron lines are unchanged, as a third
+  trigger.
+- **Known limit:** like ingest, a run whose jobs all crash before writing `job_runs` doesn't count, so the 07:05
+  retry runs. A run that recorded any nightly-only job (even red) counts as done. Rerun with force.
+- Test: `worker/tests/test_schedule_window.py::test_nightly_workflow_guards_every_untargeted_run` runs the
+  workflow's own shell snippet for each trigger.
+
+**D43. The daily Refresh writes a stamped pick-time projection (forward evidence) (2026-12-02).**
+- `scripts/run_daily.py` runs `python -m src.models.projection_v2 --slate <day>` after the card (not in dry runs).
+  It is non-fatal: a failure prints "Projection v2 skipped … card unaffected" and the exit code is unchanged.
+- `data/projections/<day>.json` (gitignored) now carries `created_at`, `pick_time` (first tip on the card's Kalshi
+  ladders − 60 min) and `created_before_pick`. A file made before pick time is never overwritten by a later run,
+  so the evidence stays pick-time. Only files with `created_before_pick: true` may be scored later.
+- Limit: player mapping uses the cached `data/calibration/xref_nba.csv`. Players added since the last
+  `src.evaluation.projection_v2 --fetch` are listed under `unmatched_players` and not projected.

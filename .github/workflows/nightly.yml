@@ -1,8 +1,13 @@
 name: nightly
 
-# 6am ET: finish last night's box scores, 10-player validation vs PropLine, prune quotes, grade
-# (placeholder until Phase 5). 10:00 UTC = 6am EDT, 11:00 UTC = 6am EST; the worker's
-# --from-et-hour 6 check makes the other one a no-op.
+# 6am ET: finish last night's box scores, 10-player validation vs PropLine, prune quotes, grade.
+# Two triggers (DECISIONS.md D42), like ingest:
+#   1. GitHub's cron. 10:00 UTC = 6am EDT, 11:00 UTC = 6am EST. Best effort only: in Nov 2026 it started
+#      ~13 h late, and on 2026-12-01 it never fired at all.
+#   2. cron-job.org calls workflow_dispatch at 06:05 and 07:05 ET (docs/SCHEDULING.md).
+# Every run except a hand-started one with a job list or force=true gets --from-et-hour 6, so the first
+# run at or after 6am ET does the work and every later run that day exits 0 ("already ran"). Duplicate
+# triggers are harmless and spend no PropLine quota.
 on:
   schedule:
     - cron: "0 10 * * *"
@@ -13,6 +18,10 @@ on:
         description: "Comma list (blank = all): schedule,boxscores,box_refresh,validate,pick_snapshots,sleeper_snapshots,prune,grade,bets"
         required: false
         default: ""
+      force:
+        description: "Run even if the nightly already ran since 6am ET today"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -55,11 +64,11 @@ jobs:
           PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           JOBS: ${{ inputs.jobs }}
-          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
           # Phase 2 (DECISIONS.md D35): repo variable, unset = off; set to 1 only after migration 012 is applied.
           NBA_SLEEPER_SNAPSHOTS: ${{ vars.NBA_SLEEPER_SNAPSHOTS }}
         run: |
           args=()
-          [ -n "$JOBS" ] && args+=(--jobs "$JOBS")
-          [ "$EVENT" = "schedule" ] && args+=(--from-et-hour 6)
+          # once-a-day guard for the schedule AND for blank workflow_dispatch (cron-job.org); D42
+          if [ -n "$JOBS" ]; then args+=(--jobs "$JOBS"); elif [ "$FORCE" != "true" ]; then args+=(--from-et-hour 6); fi
           .venv/bin/python -m prop_worker.nightly "${args[@]}"

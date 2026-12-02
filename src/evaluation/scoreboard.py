@@ -41,6 +41,7 @@ REPLAY = C.REPLAY
 CLOSE = ROOT / 'data/calibration/kalshi_close.csv'
 LEDGER = ROOT / 'data/calibration/card_ledger.csv'
 GAPS = ROOT / 'data/calibration/sleeper_gap_replay.csv'      # prop_worker.sleeper_gap --backtest (Phase 2)
+PROJ = ROOT / 'data/calibration/projection_v2.csv'           # src.evaluation.projection_v2 (Phase 3)
 GAP_BUCKETS = [-1.0, 0.0, 0.02, 0.04, 0.06, 1.0]
 OUT_DIR = ROOT / 'data/scoreboard'
 SINCE = '2026-11-11'                 # first slate with Kalshi player-prop quotes (D12)
@@ -105,6 +106,19 @@ def region_rows(replay: pd.DataFrame) -> pd.DataFrame:
     return a.reset_index(drop=True)
 
 
+def attach_proj(a: pd.DataFrame, proj: pd.DataFrame) -> pd.DataFrame:
+    """Phase 3 sources (src/evaluation/projection_v2.py writes data/calibration/projection_v2.csv): P(YES) per strike,
+    p_proj (unanchored) and p_proj_mkt (anchored to the price, walk-forward), turned into the side's p."""
+    key = ['date', 'game_id', 'player_id', 'stat', 'line']
+    p = proj[key + ['p_proj', 'p_proj_mkt']].drop_duplicates(key)
+    m = a[key].merge(p, on=key, how='left')
+    yes = (a['side_c'] == 'YES').to_numpy()
+    a = a.copy()
+    a['proj'] = np.where(yes, m['p_proj'].to_numpy(), 1 - m['p_proj'].to_numpy())
+    a['proj_mkt'] = np.where(yes, m['p_proj_mkt'].to_numpy(), 1 - m['p_proj_mkt'].to_numpy())
+    return a
+
+
 def walk_forward_cal(a: pd.DataFrame, min_train: int = MIN_TRAIN_SLATES) -> pd.Series:
     """card_cal for each slate from a map fit on strictly earlier slates only. NaN until min_train slates exist."""
     out = pd.Series(np.nan, index=a.index)
@@ -148,6 +162,7 @@ def score(g: pd.DataFrame, sources=SOURCES, n_boot: int = N_BOOT, seed: int = SE
             dbr = br - brier_rows(x['market'], x['y'])
             e['d_log_loss'] = _r(cluster_bootstrap(dll, x['cluster'], n_boot, seed))
             e['d_brier'] = _r(cluster_bootstrap(dbr, x['cluster'], n_boot, seed))
+            e['d_log_loss_slate'] = _r(cluster_bootstrap(dll, x['date'], n_boot, seed))     # second check (Phase 3)
             e['beats_market'] = bool(e['d_log_loss']['hi'] < 0 and e['d_brier']['hi'] < 0)
         out['sources'][s] = e
     return out
@@ -356,7 +371,8 @@ def render_gaps(gs: dict | None) -> list[str]:
 
 def build(replay: pd.DataFrame, close: pd.DataFrame | None = None, ledger: pd.DataFrame | None = None,
           since: str = SINCE, until: str | None = None, n_boot: int = N_BOOT, seed: int = SEED,
-          artifact: Path = C.ARTIFACT, gaps: pd.DataFrame | None = None, min_gap: float | None = None) -> dict:
+          artifact: Path = C.ARTIFACT, gaps: pd.DataFrame | None = None, min_gap: float | None = None,
+          proj: pd.DataFrame | None = None) -> dict:
     r = replay[replay['date'] >= since]
     if until:
         r = r[r['date'] <= until]
@@ -364,6 +380,8 @@ def build(replay: pd.DataFrame, close: pd.DataFrame | None = None, ledger: pd.Da
     empty_book = int((~ok).sum())
     r = r[ok]
     a = region_rows(r)
+    if proj is not None:
+        a = attach_proj(a, proj)
     a['card_cal'] = walk_forward_cal(a)
     shipped = shipped_cal(a, artifact)
     held = a[a['card_cal'].notna()]                                  # the rows every verdict uses
@@ -426,15 +444,16 @@ def _ci(d: dict | None, scale: float = 1.0, fmt: str = '{:+.4f}') -> str:
 
 
 def _score_table(sc: dict, label: str) -> list[str]:
-    lines = [f'| {label} | n | mean p | log loss | Brier | Δ log loss vs market [90%] | Δ Brier vs market [90%] | beats market |',
-             '|---|---|---|---|---|---|---|---|']
+    lines = [f'| {label} | n | mean p | log loss | Brier | Δ log loss vs market [90%] | Δ log loss, slate bootstrap | '
+             'Δ Brier vs market [90%] | beats market |',
+             '|---|---|---|---|---|---|---|---|---|']
     for s, e in sc['sources'].items():
         if not e.get('n'):
-            lines.append(f'| {s} | 0 | - | - | - | - | - | (no data yet) |')
+            lines.append(f'| {s} | 0 | - | - | - | - | - | - | (no data yet) |')
             continue
         beats = '-' if s == 'market' else ('**yes**' if e['beats_market'] else 'no')
         lines.append(f"| {s} | {e['n']:,} | {e['mean_p']:.3f} | {e['log_loss']:.4f} | {e['brier']:.4f} | "
-                     f"{_ci(e.get('d_log_loss'))} | {_ci(e.get('d_brier'))} | {beats} |")
+                     f"{_ci(e.get('d_log_loss'))} | {_ci(e.get('d_log_loss_slate'))} | {_ci(e.get('d_brier'))} | {beats} |")
     return lines
 
 
@@ -554,7 +573,7 @@ def main(argv=None) -> int:
     if args.fetch and fetch(args.since):
         return 1
     board = build(pd.read_csv(args.replay), _read(CLOSE), _read(LEDGER), args.since, args.until, args.boot, args.seed,
-                  gaps=_read(GAPS))
+                  gaps=_read(GAPS), proj=_read(PROJ))
     md, js = save(board, args.out)
     print(render_md(board))
     print(f'saved {md} and {js}')

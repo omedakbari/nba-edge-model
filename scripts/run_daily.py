@@ -59,6 +59,8 @@ def main(argv=None):
         else:
             diag = subprocess.run([sys.executable, str(ROOT/'scripts/report_market_diagnostics.py')],cwd=ROOT).returncode
         rc = card(day, warn_path, dry_run=args.dry_run) or diag
+        if not args.dry_run and rc == 0:
+            projections(day)          # display-only forward evidence; never changes rc (D43)
         if args.dry_run:
             print('\nDry run: brief skipped (it would overwrite today\'s brief)', flush=True)
         else:
@@ -136,6 +138,23 @@ def card(day, warn_path=None, dry_run=False):
                         cwd=ROOT/'worker').returncode
     print(f'Card: {out}' if rc == 0 else f'Card failed (exit {rc}); nothing written', flush=True)
     print(status_line('Prop card', rc, read_warnings(warn_path)[before:]), flush=True)
+    return rc
+
+
+
+def projections(day):
+    """Projection v2 for today's card players -> data/projections/<day>.json, stamped created_at / pick_time so
+    every slate gets a pick-time projection that can be scored later without lookahead (D43). Display-only and
+    non-fatal: a failure prints a warning and the run's exit code is unchanged. A file already made before pick time
+    is kept if this run is after pick time."""
+    print('\n── projection v2 (display-only) ──', flush=True)
+    try:
+        rc = subprocess.run([sys.executable, '-m', 'src.models.projection_v2', '--slate', day], cwd=ROOT,
+                            timeout=600).returncode
+    except subprocess.TimeoutExpired:
+        rc = 'timeout'
+    print(f'Projection v2: data/projections/{day}.json' if rc == 0 else f'Projection v2 skipped ({rc}); card unaffected',
+          flush=True)
     return rc
 
 

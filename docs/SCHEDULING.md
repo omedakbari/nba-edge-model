@@ -17,7 +17,18 @@ Both pass `--window 09:00-01:00 --min-gap-minutes 10` to the worker:
 - **`--window`:** a run outside 9am–1am ET exits quietly.
 - **`--min-gap-minutes 10`:** a run exits quietly if any ingest job already ran (green or red) in the last 10 minutes, from anywhere: either trigger or a local loop. That keeps a slot from running twice and spending PropLine quota twice. An *errored* run doesn't count, so the next trigger retries.
 
-The nightly workflow (6am ET) has only GitHub's cron, on purpose. **Don't add a cron-job.org job for it.** A `workflow_dispatch` run skips the `--only-at-et-hour 6` check, and nightly has no gap guard. If both triggers fired, the 10-player PropLine validation would run twice and spend quota twice. If a morning's run is missing by 7am ET, start it by hand: `gh workflow run nightly.yml` (or Actions → nightly → Run workflow). If it's skipped often, nightly needs its own once-a-day guard first, which is a code change for after the gate.
+The nightly workflow (6am ET) has **the same two triggers** since 2026-12-01 (DECISIONS.md D42). GitHub's
+nightly cron ran ~13 hours late every day in late November (the 10:00 UTC run started at 23:06 UTC on 11-30),
+and on 12-01 it never fired at all. The second nightly cron of 11-30 (the 16-second green run at 23:58 UTC)
+was the 11:00 UTC line exiting "already ran", which is the guard working, not a run.
+
+- **Once-a-day guard:** every nightly run gets `--from-et-hour 6` *unless* it was started by hand with a job
+  list or with **force** ticked. So the first run at or after 6am ET does the work, and any later run that day
+  (GitHub's late cron, cron-job.org's 7:05 retry, a double click) prints "nightly already ran since … 06:00 ET;
+  nothing to do" and spends no PropLine quota. Runs before 6am ET exit "before 6:00 ET".
+- **To rerun on purpose:** Actions → nightly → Run workflow → tick *force* (or
+  `gh workflow run nightly.yml -f force=true`), or name the jobs: `gh workflow run nightly.yml -f jobs=validate,grade`.
+- **cron-job.org job for nightly:** step 4 below. It uses the same token as ingest.
 
 ## One-time setup (about 10 minutes)
 
@@ -67,10 +78,28 @@ Sign up at <https://cron-job.org> → **Create cronjob**:
 
 Save, then **Test run**: expect HTTP 204, and a new `workflow_dispatch` run in `gh run list --workflow=ingest.yml`.
 
+### 4. Create the cron-job.org job for nightly
+
+Same token, same headers as step 3. **Create cronjob**:
+
+- **Common tab:**
+  - **Title:** `nba nightly`
+  - **URL:** `https://api.github.com/repos/omedakbari/nba-edge-model/actions/workflows/nightly.yml/dispatches`
+  - **Execution schedule → Custom:** minutes `5`; hours `6,7`; every day, every month (06:05 does the work;
+    07:05 is a retry that exits "already ran" if 06:05 worked)
+  - **Time zone:** `America/New_York`
+- **Advanced tab:** exactly as step 3 (POST, the four headers, body `{"ref":"main"}`, timeout 30 s,
+  redirects off). Don't add `inputs` to the body: a blank job list is what turns the guard on.
+- **Notifications:** email on failure, after 1 failure.
+
+Save, then **Test run**: expect HTTP 204 and a new `workflow_dispatch` run in `gh run list --workflow=nightly.yml`.
+If it runs after 6am ET on a day the nightly already ran, its log says "nightly already ran … nothing to do".
+When you rotate the token, paste the new one into **both** jobs.
+
 ### Rotating the token
 
 1. Generate a new token with the same settings (step 1).
-2. Paste it into the cron-job.org job's `Authorization` header.
+2. Paste it into the `Authorization` header of **both** cron-job.org jobs (`nba ingest`, `nba nightly`).
 3. Run **Test run** and check for 204.
 4. Delete the old token on GitHub.
 

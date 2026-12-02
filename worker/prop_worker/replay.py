@@ -154,7 +154,10 @@ def _f(v):
     return float(v) if v is not None else None
 
 
-def rows_for_slate(d: date, s: dict, quotes: list[tuple], kind: str, history: dict) -> list[dict]:
+def rows_for_slate(d: date, s: dict, quotes: list[tuple], kind: str, history: dict, keep_dnp: bool = False) -> list[dict]:
+    """keep_dnp: keep strikes of players who didn't play, with actual 0 and dnp 1 (DECISIONS.md D40). Their outcome 0
+    is NOT how Kalshi settles them: an inactive or never-entered player's market settles at a fair price (D41), so
+    a DNP-inclusive replay must not be used for calibration or scoring. Default False (played games only) is right."""
     out = []
     start = season_start(d)
     for gid, pid, stat, line, yes, no, seen in quotes:
@@ -166,15 +169,16 @@ def rows_for_slate(d: date, s: dict, quotes: list[tuple], kind: str, history: di
             continue
         games = history.get(pid, {})
         g = games.get(gid)
-        if g is None or not played(g) or stat_value(g, stat) is None:
-            continue                                            # DNP / no box score: void
+        dnp = g is None or not played(g) or stat_value(g, stat) is None
+        if dnp and not keep_dnp:
+            continue                                            # DNP / no box score: left out (played-only replay)
         past = [x for x in games.values() if x.game_date < d]
         l10 = hit_rates(past, stat, line, before=d, season_start=start, opp=None,
                         h2h_since=start, side="over")["l10"]
         if not l10.n:
             continue
         pk = p_kalshi(l10.hits, l10.n, mid)
-        actual = stat_value(g, stat)
+        actual = 0.0 if dnp else stat_value(g, stat)
         yes_won = int(actual > line)
         side = "YES" if pk >= 0.5 else "NO"
         pick = kalshi_pick(pk, yes, no)
@@ -185,6 +189,8 @@ def rows_for_slate(d: date, s: dict, quotes: list[tuple], kind: str, history: di
                "p_raw": round(max(pk, 1 - pk), 5), "price": yes if side == "YES" else no,
                "outcome": yes_won if side == "YES" else 1 - yes_won, "actual": actual,
                "selected": int(pick is not None), "sel_side": "", "sel_p": "", "sel_price": "", "sel_outcome": ""}
+        if keep_dnp:
+            row["dnp"] = int(dnp)
         if pick:
             ps, pp, price = pick
             row.update(sel_side=ps, sel_p=round(pp, 5), sel_price=price,
@@ -205,7 +211,7 @@ def pick_quotes(conn, gids: list[int], pick: datetime) -> tuple[list[tuple], lis
     return intra, archived, opening
 
 
-def build(conn, since: date, until: date) -> list[dict]:
+def build(conn, since: date, until: date, keep_dnp: bool = False) -> list[dict]:
     rows: list[dict] = []
     for d, s in sorted(slates(conn, since, until).items()):
         gids = list(s["games"])
@@ -214,9 +220,9 @@ def build(conn, since: date, until: date) -> list[dict]:
         if not pids:
             continue
         hist = logs(conn, pids, date(season_start(d).year - 1, 10, 1), d)
-        rows += rows_for_slate(d, s, intra, "intraday", hist)
-        rows += rows_for_slate(d, s, archived, "archived", hist)
-        rows += rows_for_slate(d, s, opening, "opening", hist)
+        rows += rows_for_slate(d, s, intra, "intraday", hist, keep_dnp)
+        rows += rows_for_slate(d, s, archived, "archived", hist, keep_dnp)
+        rows += rows_for_slate(d, s, opening, "opening", hist, keep_dnp)
         print(f"{d}: {len(intra)} intraday + {len(archived)} archived + {len(opening)} opening quotes",
               file=sys.stderr)
     return rows
@@ -280,12 +286,14 @@ def main(argv=None, conn=None) -> int:
     ap.add_argument("--since", type=date.fromisoformat, default=date(2026, 10, 1))
     ap.add_argument("--until", type=date.fromisoformat, default=None, help="default: yesterday (ET)")
     ap.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[2] / "data/calibration/kalshi_replay.csv")
+    ap.add_argument("--keep-dnp", action="store_true",
+                    help="keep strikes of players who didn't play (actual 0, dnp 1; Kalshi settles them NO)")
     ap.add_argument("--close-out", type=Path, default=None,
                     help="instead of the replay, write pre-tip closing prices (CLV only) to this CSV")
     args = ap.parse_args(argv)
     from .util import slate_date, utcnow
     until = args.until or slate_date(utcnow()) - timedelta(days=1)
-    fn = build_close if args.close_out else build
+    fn = build_close if args.close_out else (lambda c, a, b: build(c, a, b, keep_dnp=args.keep_dnp))
     try:
         if conn is not None:
             rows = fn(read_only(conn), args.since, until)
@@ -299,7 +307,7 @@ def main(argv=None, conn=None) -> int:
         write_csv(rows, args.close_out, CLOSE_FIELDS)
         print(f"{len(rows)} closing prices -> {args.close_out}")
         return 0
-    write_csv(rows, args.out)
+    write_csv(rows, args.out, FIELDS + (["dnp"] if args.keep_dnp else []))
     print(f"{len(rows)} replayed strikes -> {args.out}")
     return 0
 

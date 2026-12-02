@@ -46,6 +46,17 @@ def fair_projections(day: str, folder: Path = ROOT / 'data' / 'fair') -> dict[tu
     return out
 
 
+def v2_projections(day: str, folder: Path = ROOT / 'data' / 'projections') -> dict[tuple[str, str], float]:
+    """{(normalized name, stat label): projection v2 mean} from data/projections/<day>.json (src.models.projection_v2
+    --slate; display-only, D40). Empty when the file is missing."""
+    try:
+        res = json.loads((folder / f'{day}.json').read_text())
+    except (OSError, ValueError):
+        return {}
+    return {(norm_name(p.get('player', '')), p.get('stat')): round(float(p['mean']), 1)
+            for p in res.get('players') or [] if p.get('mean') is not None}
+
+
 def _price(leg: dict) -> str:
     if leg.get('platform') == 'kalshi' and leg.get('price') is not None:
         mx = f" / {leg['max_price'] * 100:.0f}¢" if leg.get('max_price') is not None else ''
