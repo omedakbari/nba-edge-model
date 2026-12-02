@@ -171,8 +171,10 @@ def market_recal_walk_forward(rows: pd.DataFrame, min_train: int) -> pd.Series:
 
 
 # ── unconditional (DNP-inclusive) comparison, D40 ──────────────────────────
-# Kalshi settles a player prop YES only if the player "records N+", so a DNP is a NO. The played-only replay drops
-# those strikes, which flatters any p that assumes the player plays. Here: P(YES) = P(plays) x P(stat > line | plays).
+# D40 assumed a DNP settles NO (from rules_primary "records N+"). WRONG (D41): rules_secondary says an inactive or
+# never-entered player's market "settles to a fair price", and all 1,421 markets of the 78 DNP player-games in the
+# replay settled that way (result 'scalar', never $0). Kept as written for the record; its results are INVALID.
+# Here: P(YES) = P(plays) x P(stat > line | plays), with DNP strikes scored as outcome 0.
 
 STATUS_ORDER = {'out': 4, 'doubtful': 3, 'questionable': 2, 'ok': 1}
 
@@ -355,7 +357,8 @@ def main(argv=None) -> int:
 
 
 def unconditional(a, art, objs, logs, feats, xref, picks, held, min_train, cfgv) -> dict:
-    """The D40 check: DNP strikes included (settled NO), P(YES) = P(plays) x P(stat > line | plays)."""
+    """The D40 check: DNP strikes included as outcome 0, P(YES) = P(plays) x P(stat > line | plays).
+    INVALID (D41): Kalshi settles a DNP at a fair price, not NO."""
     rep = pd.read_csv(DNP_REPLAY)
     rows = strike_rows(rep, xref, feats)
     dnp = rows[(rows.dnp == 1) & rows.nba_id.notna()]
@@ -447,7 +450,7 @@ def render(rep: dict) -> str:
                  f"{S._ci(e['d_log_loss'])} | {S._ci(e['d_log_loss_slate'])} | {S._ci(e['d_brier'])} |")
     un = rep.get('unconditional')
     if un:
-        L += ['', '## Unconditional check (DNP strikes included; Kalshi settles them NO)', '',
+        L += ['', '## Unconditional check (DNP strikes scored as NO). INVALID (D41): Kalshi settles a DNP at a fair price', '',
               f"{un['strikes']:,} tradeable strikes incl. {un['dnp_strikes']:,} DNP ({un['held_dnp_strikes']:,} in the held-out "
               f"slates); {un['unprojected']:,} could not be projected. P(YES) = P(plays) × P(stat > line | plays); P(plays) "
               "is the walk-forward play rate of the injury status known at pick time.", '',

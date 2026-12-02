@@ -222,10 +222,32 @@ def slate_projections(day: str, art: dict, objs: dict, logs: pd.DataFrame, card:
         out.append({'player': r.player, 'player_id': int(r.player_id), 'nba_id': int(r.nba_id), 'team': r.team,
                     'stat': r.stat, 'mean': round(float(np.mean(sim[stat])), 2), 'median': float(np.median(sim[stat])),
                     'min_pred': round(sim['_min_pred'], 1), 'strikes': strikes})
-    return {'slate': day, 'generated': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+    now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    pick = pick_time(card)
+    return {'slate': day, 'generated': now, 'created_at': now, 'pick_time': pick,
+            'created_before_pick': bool(pick and now <= pick),       # forward evidence is scoreable only if True (D43)
             'artifact_fit': art['fit_date'], 'anchor': anchor, 'display_only': True,
-            'conditional_on_playing': True,      # a DNP settles NO on Kalshi; these p assume the player plays (D40)
+            # these p assume the player plays; Kalshi settles a DNP at a fair price, not NO (D41, corrects D40)
+            'conditional_on_playing': True,
             'unmatched_players': sorted(set(lad[lad.nba_id.isna()].player)), 'players': out}
+
+
+def pick_time(card: dict) -> str | None:
+    """First tip on the card's Kalshi ladders minus 60 min (the one pick time used everywhere), ISO UTC."""
+    tips = pd.to_datetime([r.get('tip') for r in card.get('kalshi_ladders') or [] if r.get('tip')], utc=True)
+    return None if len(tips) == 0 else (tips.min() - pd.Timedelta(minutes=60)).isoformat(timespec='seconds')
+
+
+def keep_existing(path: Path, now: str) -> bool:
+    """True when `path` already holds a projection made before pick time and `now` is after it: a later run must
+    not overwrite the pick-time evidence (D43). ISO UTC strings compare in time order."""
+    if not path.exists():
+        return False
+    try:
+        old = json.loads(path.read_text())
+    except ValueError:
+        return False
+    return bool(old.get('created_before_pick')) and bool(old.get('pick_time')) and now > old['pick_time']
 
 
 def main(argv=None) -> int:
@@ -240,10 +262,13 @@ def main(argv=None) -> int:
         if not card_path.exists() or not XREF.exists():
             print(f'need {card_path} (run the card) and {XREF} (src.evaluation.projection_v2 --fetch)')
             return 1
-        anchor = json.loads(ANCHOR.read_text()) if ANCHOR.exists() else None
-        res = slate_projections(a.slate, art, objs, F.load_logs(), json.loads(card_path.read_text()), pd.read_csv(XREF), anchor)
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         out = OUT_DIR / f'{a.slate}.json'
+        if keep_existing(out, datetime.now(timezone.utc).isoformat(timespec='seconds')):
+            print(f'{out} was made before pick time; past pick now, so it is kept as the forward evidence (D43)')
+            return 0
+        anchor = json.loads(ANCHOR.read_text()) if ANCHOR.exists() else None
+        res = slate_projections(a.slate, art, objs, F.load_logs(), json.loads(card_path.read_text()), pd.read_csv(XREF), anchor)
         out.write_text(json.dumps(res, indent=1, default=str))
         print(f"{len(res['players'])} player-stats projected ({len(res.get('unmatched_players', []))} players unmatched) -> {out}")
         return 0

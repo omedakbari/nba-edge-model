@@ -155,9 +155,9 @@ def _f(v):
 
 
 def rows_for_slate(d: date, s: dict, quotes: list[tuple], kind: str, history: dict, keep_dnp: bool = False) -> list[dict]:
-    """keep_dnp: keep strikes of players who didn't play, with actual 0 and dnp 1. Kalshi's rules settle a player prop
-    YES only if the player "records N+", so a DNP resolves NO (DECISIONS.md D40). Default False keeps the calibration
-    replay as it was (played games only)."""
+    """keep_dnp: keep strikes of players who didn't play, with actual 0 and dnp 1 (DECISIONS.md D40). Their outcome 0
+    is NOT how Kalshi settles them: an inactive or never-entered player's market settles at a fair price (D41), so
+    a DNP-inclusive replay must not be used for calibration or scoring. Default False (played games only) is right."""
     out = []
     start = season_start(d)
     for gid, pid, stat, line, yes, no, seen in quotes:

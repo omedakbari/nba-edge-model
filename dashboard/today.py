@@ -52,6 +52,7 @@ STAGES = [
     ("Team spread / ML picks", "Building team board"),
     ("Player + game prop stack screen", "Screening stacks"),
     ("── card (research-only) ──", "Building prop card"),
+    ("── projection v2 (display-only) ──", "Projecting (display-only)"),     # D43: data/projections/<day>.json
     ("Brief", "Writing brief"),
 ]
 STEP_RE = re.compile(r"^\s*(OK|WARN|FAILED) \(exit (\d+)\) — (.+?)(?: :: (.+))?$")

@@ -236,3 +236,43 @@ def test_scoreboard_turns_p_yes_into_the_side():
                          'p_proj': [0.7], 'p_proj_mkt': [0.6]})
     out = S.attach_proj(a, proj)
     assert list(out.proj) == pytest.approx([0.7, 0.3]) and list(out.proj_mkt) == pytest.approx([0.6, 0.4])
+
+
+# ── D43: the daily run writes forward evidence, stamped, and never overwrites pick-time evidence later ─────────
+
+def test_pick_time_is_first_tip_minus_60():
+    from src.models import projection_v2 as P
+    card = {'kalshi_ladders': [{'tip': '2026-12-02T01:00:00+00:00'}, {'tip': '2026-12-02T00:00:00+00:00'}, {}]}
+    assert P.pick_time(card) == '2026-12-01T23:00:00+00:00'
+    assert P.pick_time({'kalshi_ladders': []}) is None
+
+
+def test_projection_made_before_pick_is_kept_after_pick(tmp_path):
+    import json
+    from src.models import projection_v2 as P
+    f = tmp_path / '2026-12-01.json'
+    assert not P.keep_existing(f, '2026-12-01T23:30:00+00:00')                      # nothing there yet
+    f.write_text(json.dumps({'created_before_pick': True, 'pick_time': '2026-12-01T23:00:00+00:00'}))
+    assert not P.keep_existing(f, '2026-12-01T22:00:00+00:00')                      # still before pick: refresh it
+    assert P.keep_existing(f, '2026-12-01T23:30:00+00:00')                          # after pick: keep the evidence
+    f.write_text(json.dumps({'created_before_pick': False, 'pick_time': '2026-12-01T23:00:00+00:00'}))
+    assert not P.keep_existing(f, '2026-12-01T23:30:00+00:00')                      # a late file has nothing to protect
+
+
+def test_daily_run_projection_step_is_non_fatal(monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import subprocess
+    import run_daily
+    calls = []
+    monkeypatch.setattr(run_daily.subprocess, 'run',
+                        lambda cmd, **k: (calls.append(cmd), subprocess.CompletedProcess(cmd, 1))[1])
+    assert run_daily.projections('2026-12-02') == 1
+    assert calls[0][-3:] == ['src.models.projection_v2', '--slate', '2026-12-02']
+    assert 'card unaffected' in capsys.readouterr().out
+
+
+def test_today_page_shows_the_projection_stage():
+    sys.path[:0] = [str(ROOT / 'dashboard')]
+    import today as T
+    log = '── card (research-only) ──\nCard: x\n── projection v2 (display-only) ──\n'
+    assert T.STAGES[T.stage_of(log)][1] == 'Projecting (display-only)'

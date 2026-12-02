@@ -174,3 +174,19 @@ def test_nightly_before_6am_et_does_nothing(capsys, monkeypatch):
 def test_nightly_workflow_uses_from_hour_gate():
     text = (Path(__file__).resolve().parents[2] / ".github/workflows/nightly.yml").read_text()
     assert "--from-et-hour 6" in text and "--only-at-et-hour" not in text
+
+
+@pytest.mark.parametrize("jobs,force,expected", [
+    ("", "", "--from-et-hour 6"),              # schedule event: inputs are empty
+    ("", "false", "--from-et-hour 6"),         # cron-job.org workflow_dispatch {"ref":"main"} (D42)
+    ("", "true", ""),                          # hand-started forced rerun
+    ("validate,grade", "false", "--jobs validate,grade"),   # hand-started subset: no guard
+])
+def test_nightly_workflow_guards_every_untargeted_run(jobs, force, expected):
+    import subprocess
+    wf = yaml.safe_load((WORKFLOWS / "nightly.yml").read_text())
+    step = next(s for s in wf["jobs"]["nightly"]["steps"] if s.get("name") == "Nightly")
+    script = step["run"].replace(".venv/bin/python -m prop_worker.nightly", "echo")
+    out = subprocess.run(["bash", "-e", "-c", script], env={"JOBS": jobs, "FORCE": force, "PATH": "/usr/bin:/bin"},
+                         capture_output=True, text=True, check=True).stdout.strip()
+    assert out == expected
