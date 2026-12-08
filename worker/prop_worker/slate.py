@@ -444,6 +444,7 @@ def main(argv=None, conn=None, log_conn=None) -> int:
             excluded = stats.pop("excluded")
             ladders = stats.pop("ladders")
             gaps = stats.pop("sleeper_gap")
+            candidates = stats.pop("candidates")
             from .jobs.injuries import is_two_way
             excluded += [{"player": u["name"], "player_id": None, "team": u["team"], "game": "", "stat": "",
                           "venue": "",  "line": None,
@@ -454,15 +455,18 @@ def main(argv=None, conn=None, log_conn=None) -> int:
                                        " — name not in roster; any prop for this player is unprotected")}
                          for u in info["injury"]["unmatched"]]
             shown, cut = card.shortlist(rows)
+            cards = card.build_cards(shown)                 # SAFE 3-/5-leg Sleeper cards (tier, then edge)
+            card.mark_candidates(candidates, cards)
             text = card.render(shown, cut, slate=d.isoformat(), stats=stats, excluded=excluded,
-                               injury=info["injury"], calibration=cal.label(), gaps=gaps)
+                               injury=info["injury"], calibration=cal.label(), gaps=gaps, cards=cards)
             print(text)
             if args.out:
                 Path(args.out).parent.mkdir(parents=True, exist_ok=True)
                 Path(args.out).write_text(text + "\n")
                 Path(args.out).with_suffix(".json").write_text(json.dumps(
                     card.to_dict(shown, cut, slate=d.isoformat(), stats=stats, excluded=excluded,
-                                 injury=info["injury"], calibration=cal.label(), ladders=ladders, gaps=gaps),
+                                 injury=info["injury"], calibration=cal.label(), ladders=ladders, gaps=gaps,
+                                 cards=cards, candidates=candidates),
                     default=str, indent=1) + "\n")
             if cal.missing:
                 warn(f"card: calibration artifact missing ({cal.path}); Kalshi legs withheld "

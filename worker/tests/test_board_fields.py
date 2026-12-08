@@ -23,13 +23,31 @@ def test_leg_stats_at_the_legs_line_and_side():
 
 
 def test_rows_carry_context_and_market_label():
-    rows, _ = rows_for(prop([5] * 10, sleeper=3.5, consensus=3.5, nv=0.7, kalshi=[(3.5, 0.75, 0.27)]))
+    # Sleeper over 3.5 and Kalshi 5+ are different outcomes, so both venues stay
+    rows, _ = rows_for(prop([5] * 10, sleeper=3.5, consensus=3.5, nv=0.7, kalshi=[(4.5, 0.75, 0.27)]))
     d = card.to_dict(rows, 0, slate=str(D), stats={})
     by = {leg["platform"]: leg for leg in d["legs"]}
-    assert by["sleeper"]["market"] == "REB over 3.5" and by["kalshi"]["market"] == "REB 4+"
+    assert by["sleeper"]["market"] == "REB over 3.5" and by["kalshi"]["market"] == "REB 5+"
     for leg in d["legs"]:
-        assert {"l5", "l10", "l20", "season", "h2h", "l10_values", "min_l10", "team", "opp", "p_raw", "edge"} <= set(leg)
+        assert {"l5", "l10", "l20", "season", "h2h", "l10_values", "min_l10", "team", "opp", "p_raw", "edge",
+                "breakeven", "venue", "tier", "alt"} <= set(leg)
         assert leg["l10"] == "10/10" and leg["min_l10"] == 30.0
+
+
+def test_same_outcome_on_both_venues_keeps_the_higher_edge():
+    # Sleeper over 3.5 (-110) and Kalshi 4+ YES are the same outcome (sleeper_gap.map_strike)
+    rows, stats = rows_for(prop([5] * 10, sleeper=3.5, consensus=3.5, nv=0.7, kalshi=[(3.5, 0.75, 0.27)]))
+    (r,) = rows
+    assert r.platform == "sleeper" and stats["venue_sleeper"] == 1
+    assert r.alt["venue"] == "kalshi" and r.alt["strike"] == 4 and r.alt["edge"] < round(r.edge, 4)
+    k = [c for c in stats["candidates"] if c["venue"] == "kalshi"]
+    assert k and k[0]["verdict"] == "lost venue to Sleeper"
+    # a worse Sleeper price flips it to Kalshi
+    rows, stats = rows_for(prop([5] * 10, sleeper=3.5, consensus=3.5, nv=0.7, kalshi=[(3.5, 0.75, 0.27)],
+                                slp_price=(-400, 250)))
+    (r,) = rows
+    assert r.platform == "kalshi" and r.side == "YES" and r.alt["venue"] == "sleeper"
+    assert [c["verdict"] for c in stats["candidates"] if c["venue"] == "sleeper"] == ["edge below min"]
 
 
 def test_ladder_lists_every_strike_with_calibrated_p():

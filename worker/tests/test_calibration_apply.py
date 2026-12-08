@@ -68,20 +68,24 @@ def test_kalshi_row_carries_raw_cal_edge_mid():
     (r,) = rows
     assert r.side == "YES" and r.p_raw == pytest.approx(0.35 * (10.5 / 11) + 0.65 * 0.80)
     assert r.p == pytest.approx(Calibrator(ART)("kalshi", "reb", r.p_raw, 0.80)) and r.p < r.p_raw
-    assert r.edge == pytest.approx(r.p - 0.70) and r.mid == pytest.approx(0.80)
-    assert r.max_price == round(r.p - 0.05, 2)
+    # edge = calibrated p - Kalshi breakeven (ask + taker fee 0.07 * P * (1 - P))
+    assert r.breakeven == pytest.approx(0.70 + 0.07 * 0.70 * 0.30)
+    assert r.edge == pytest.approx(r.p - r.breakeven) and r.mid == pytest.approx(0.80)
+    assert r.max_price == card.kalshi_max_price(r.p)
+    assert r.p - (r.max_price + 0.07 * r.max_price * (1 - r.max_price)) >= card.MIN_EDGE - 1e-9
     d = card.to_dict(rows, 0, slate=str(D), stats={}, calibration="x")
     assert {"p", "p_raw", "edge", "mid"} <= set(d["legs"][0]) and d["calibration"] == "x"
 
 
-def test_sleeper_threshold_uses_calibrated_p():
-    # raw p just above .62; the -.05 Sleeper offset pushes it below -> dropped
-    pr = prop([5, 5, 5, 5, 5, 5, 5, 3, 3, 3], sleeper=4.5, consensus=4.5, nv=0.6)
+def test_sleeper_gate_uses_calibrated_p_against_the_picks_breakeven():
+    # raw p .6286 vs breakeven .5833 (-140): edge +.045 passes; the -.05 Sleeper offset makes it .5786: edge < 0 -> dropped
+    pr = prop([5, 5, 5, 5, 5, 5, 5, 3, 3, 3], sleeper=4.5, consensus=4.5, nv=0.6, slp_price=(-140, 100))
     raw, _ = rows_for(pr)
-    assert raw and raw[0].p >= 0.62
-    cal_rows, _ = card.build_rows([pr], before=D, season_start=SZN, h2h_since=H2H, cal=Calibrator(ART))
-    assert all(r.p >= 0.62 for r in cal_rows) and all(r.p == pytest.approx(r.p_raw - 0.05) for r in cal_rows)
-    assert len(cal_rows) <= len(raw)
+    assert raw and raw[0].breakeven == pytest.approx(140 / 240) and raw[0].edge >= card.MIN_EDGE
+    cal_rows, stats = card.build_rows([pr], before=D, season_start=SZN, h2h_since=H2H, cal=Calibrator(ART))
+    assert cal_rows == [] and stats["below_edge"] == 1
+    (c,) = [c for c in stats["candidates"] if c["venue"] == "sleeper"]
+    assert c["verdict"] == "edge below min" and c["p"] == pytest.approx(round(raw[0].p_raw - 0.05, 4), abs=1e-4)
 
 
 def test_ledger_note_keeps_raw_p_and_mid():
@@ -97,7 +101,7 @@ def test_ledger_note_keeps_raw_p_and_mid():
 
 def test_missing_artifact_fails_closed_no_kalshi_legs(tmp_path):
     missing = Calibrator.load(tmp_path / "nope.json")
-    pr = prop([10] * 10, kalshi=[(8.5, 0.70, 0.10)], sleeper=8.5, consensus=8.5, nv=0.6)
+    pr = prop([10] * 10, kalshi=[(7.5, 0.70, 0.10)], sleeper=8.5, consensus=8.5, nv=0.6)   # different outcomes
     rows, stats = card.build_rows([pr], before=D, season_start=SZN, h2h_since=H2H, cal=missing)
     assert all(r.platform == "sleeper" for r in rows) and stats["kalshi_withheld"] == 1
     ident, _ = card.build_rows([pr], before=D, season_start=SZN, h2h_since=H2H, cal=Calibrator.identity())

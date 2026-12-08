@@ -138,7 +138,18 @@ def card(day, warn_path=None, dry_run=False):
                         cwd=ROOT/'worker').returncode
     print(f'Card: {out}' if rc == 0 else f'Card failed (exit {rc}); nothing written', flush=True)
     print(status_line('Prop card', rc, read_warnings(warn_path)[before:]), flush=True)
+    if rc and not dry_run:
+        alert_card_failed(day, rc)
     return rc
+
+
+def alert_card_failed(day, rc, notifier=None):
+    """ntfy (the worker's send_ntfy) when the Prop card step fails on a real run. Never raises."""
+    try:
+        from src.utils.card_alert import card_failed
+        print(card_failed(day, rc, notifier), flush=True)
+    except Exception as exc:  # noqa: BLE001 — a failed alert must not change the run's exit code
+        print(f'card alert failed: {type(exc).__name__}', flush=True)
 
 
 

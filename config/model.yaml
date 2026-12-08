@@ -17,6 +17,12 @@ card:
   hist_weight: 0.35
   # No market price: p = 0.5 + (p_hist - 0.5) * no_market_shrink  (halfway to a coin flip).
   no_market_shrink: 0.5
+  # Leg gate (2026-12-07, replaces the flat Sleeper p >= 0.62 gate and the card's Kalshi 5c raw-edge rule):
+  #   edge = calibrated model p - breakeven(venue price) >= min_edge
+  #   breakeven  Sleeper: the pick's own American price -> implied probability (prop_worker/sleeper_gap.implied, D34)
+  #              Kalshi:  ask + taker fee 0.07 * P * (1 - P) per contract (sleeper_gap.kalshi_breakeven)
+  # Hand-set 2026-12-07, NEVER FIT.
+  min_edge: 0.03
 
 team_ratings:
   # Team strength = season_weight * SRS + (1 - season_weight) * L10 form (src/models/team_ratings.py).
