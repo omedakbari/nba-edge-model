@@ -114,6 +114,21 @@ def _card_weights() -> tuple[float, float]:
 CARD_HIST_WEIGHT, CARD_NO_MARKET_SHRINK = _card_weights()
 
 
+def _card_min_edge() -> float:
+    """config/model.yaml card.min_edge: a leg is shown only if calibrated p - breakeven(venue price) >= this."""
+    import yaml
+    v = ((yaml.safe_load(MODEL_YAML.read_text()) or {}).get("card") or {}).get("min_edge")
+    if not isinstance(v, (int, float)) or not 0 <= v < 1:
+        raise ValueError(f"{MODEL_YAML}: card.min_edge must be a number in [0, 1), got {v!r}")
+    return float(v)
+
+
+CARD_MIN_EDGE = _card_min_edge()
+# Kalshi taker fee per contract at price P: KALSHI_TAKER_FEE * P * (1 - P) (1.75c at 50c). A venue fact, not a model
+# weight. Kalshi breakeven = ask + fee (prop_worker/sleeper_gap.kalshi_breakeven).
+KALSHI_TAKER_FEE = 0.07
+
+
 def _sleeper_gap() -> dict:
     """config/model.yaml sleeper_gap (Phase 2): max_spread, min_gap, Omed's optional payouts table."""
     import yaml

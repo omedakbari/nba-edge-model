@@ -40,6 +40,43 @@ def implied(american) -> float | None:
     return -a / (-a + 100) if a < 0 else 100 / (a + 100)
 
 
+def side_price(slp: dict | None, side: str):
+    """The American price of one side of a book quote at its main line, or None. slate.build() stores the bare price,
+    already filtered to the main line; a (line, price) pair (older callers, tests) must sit at the main line."""
+    quote = (slp or {}).get(side)
+    if not quote:
+        return None
+    if isinstance(quote, (tuple, list)):
+        if slp.get("line") is None or float(quote[0]) != float(slp["line"]):
+            return None
+        return quote[1]
+    return quote
+
+
+def kalshi_fee(price: float) -> float:
+    """Kalshi taker fee per contract at price P (dollars): config.KALSHI_TAKER_FEE * P * (1 - P)."""
+    return config.KALSHI_TAKER_FEE * price * (1 - price)
+
+
+def kalshi_breakeven(price) -> float | None:
+    """What a Kalshi contract bought at `price` must win to break even after the taker fee: price + fee."""
+    if price is None:
+        return None
+    p = float(price)
+    if not 0 < p < 1:
+        return None                                   # an empty book (0 or 1) is not a price
+    return p + kalshi_fee(p)
+
+
+def breakeven(venue: str, price) -> float | None:
+    """Per-leg breakeven for the card's leg gate: Sleeper = the pick's own price (implied), Kalshi = ask + fee."""
+    if venue == "sleeper":
+        return implied(price)
+    if venue == "kalshi":
+        return kalshi_breakeven(price)
+    raise ValueError(f"unknown venue {venue!r}")
+
+
 def card_breakevens(payouts: dict[int, float]) -> dict[int, float]:
     """{legs: per-leg breakeven} from Omed's Sleeper card payouts: payout ** (-1 / legs)."""
     return {n: round(x ** (-1 / n), 4) for n, x in sorted(payouts.items())}
@@ -99,18 +136,18 @@ def legs_for(p, fresh_after, cfg: dict = None) -> tuple[list[dict], list[dict], 
     cands, rejected = [], []
     be_cards = card_breakevens(cfg.get("payouts") or {})
     for side in ("over", "under"):
-        quote = slp.get(side)
-        if not quote or float(quote[0]) != line:
+        price = side_price(slp, side)
+        if not price:
             continue                                   # this side isn't offered at the main line
-        be = implied(quote[1])
+        be = implied(price)
         if be is None:
-            rejected.append({**base, "line": line, "side": side, "reason": f"no usable Sleeper price ({quote[1]})"})
+            rejected.append({**base, "line": line, "side": side, "reason": f"no usable Sleeper price ({price})"})
             continue
         fair, why, spread = fair_side(strike, side, fresh_after, cfg["max_spread"])
         if fair is None:
             rejected.append({**base, "line": line, "side": side, "reason": why})
             continue
-        cands.append({**base, "line": line, "side": side, "sleeper_price": int(quote[1]), "breakeven": round(be, 4),
+        cands.append({**base, "line": line, "side": side, "sleeper_price": int(price), "breakeven": round(be, 4),
                       "fair": round(fair, 4), "gap": round(fair - be, 4), "spread": spread,
                       "yes_ask": strike.get("yes_ask"), "no_ask": strike.get("no_ask"), "ticker": strike.get("ticker"),
                       "strike": int(line + 0.5),

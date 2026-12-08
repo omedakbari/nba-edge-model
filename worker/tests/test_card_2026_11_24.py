@@ -68,7 +68,11 @@ def test_card_names_every_exclusion_and_warns(nov24, pg, tmp_path, monkeypatch, 
     assert reasons["Nikola Vučević"][0] == "injury"
     assert reasons["Isaiah Joe"] == ("team mismatch", "team mismatch: roster DET, last game log DET, game BOS@WAS")
     assert data["stats"] == {"excluded_injured": 3, "started": 0, "stale": 0, "slp_hard_hidden": 0,
-                             "team_mismatch": 1}
+                             "team_mismatch": 1, "below_edge": 0, "no_price": 0, "venue_kalshi": 0,
+                             "venue_sleeper": 0}
+    leg = data["legs"][0]
+    assert leg["venue"] == leg["platform"] and leg["breakeven"] is not None and leg["edge"] >= data["min_edge"]
+    assert {c["player"] for c in data["candidates"]} >= {"Franz Wagner"} and len(data["cards"]) == 2
     text = out.read_text()
     assert "excluded injury: Jalen Duren" in text and "excluded team mismatch: Isaiah Joe" in text
     warns = [json.loads(line) for line in warn_file.read_text().splitlines()]

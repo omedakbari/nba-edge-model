@@ -12,7 +12,7 @@ import yaml
 PATH = Path(__file__).with_name('model.yaml')
 REQUIRED = {
     'props_model': ('l10_weight',),
-    'card': ('hist_weight', 'no_market_shrink'),
+    'card': ('hist_weight', 'no_market_shrink', 'min_edge'),
     'team_ratings': ('season_weight',),
     'prop_prior': ('signal_weight',),
 }

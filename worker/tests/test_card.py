@@ -25,15 +25,20 @@ def logs(reb_values, stat="reb"):
     return out
 
 
+SLP_PRICE = (-110, -110)          # Sleeper (over, under) American prices: breakeven 0.5238 -> p >= ~0.554 passes
+
+
 def prop(values, *, stat="reb", sleeper=None, consensus=None, nv=None, kalshi=(), injury=None, tip=TIP,
-         seen=SEEN, name="Devin Booker"):
+         seen=SEEN, name="Devin Booker", slp_price=SLP_PRICE, pid=1):
+    """A slate.Prop shaped like slate.build()'s output: book over/under are BARE American prices at the main line."""
     books = {}
     if consensus is not None:
         books["draftkings"] = {"line": consensus, "over": -110, "under": -110, "seen": seen}
     if sleeper is not None:
-        books["sleeper"] = {"line": sleeper, "over": None, "under": None, "seen": seen}
+        over, under = slp_price if slp_price is not None else (None, None)
+        books["sleeper"] = {"line": sleeper, "over": over, "under": under, "seen": seen}
     ks = [{"line": line, "yes_ask": y, "no_ask": n, "ticker": f"K{line}", "seen": seen} for line, y, n in kalshi]
-    return Prop(1, name, "PHX", "LAL", 10, tip, stat, books=books, kalshi=ks, kalshi_all=ks,
+    return Prop(pid, name, "PHX", "LAL", 10, tip, stat, books=books, kalshi=ks, kalshi_all=ks,
                 consensus=consensus, consensus_n=1 if consensus is not None else 0, no_vig_over=nv,
                 injury=injury, games=logs(values, stat), matchup="LAL@PHX")
 

@@ -31,6 +31,7 @@ def main():
     report = dict(date=args.date, requested_at=utc_now(), window_minutes=args.window_minutes,
         observations=[], excluded=[], ok=False, approved=False, maximum_entry_cost=0)
     rc = 0
+    games = []
     try:
         games = fetch_odds(args.date); now = datetime.now(timezone.utc)
         teams = saved('team_picks', args.date); players = saved('market_picks', args.date)
@@ -55,7 +56,19 @@ def main():
     path.write_text(json.dumps(report, indent=2))
     print(f"Closing capture {'OK' if report['ok'] else 'FAILED'}: {len(report['observations'])} observations; {path}")
     if rc: print(report['error'])
+    card_alert_check(args.date, games)
     return rc
+
+
+def card_alert_check(day, games, now=None, notifier=None):
+    """No card file by the first tip -> one ntfy per slate (src/utils/card_alert.py). Never raises, never changes rc."""
+    try:
+        from src.utils.card_alert import check_card_by_first_tip
+        msg = check_card_by_first_tip(day, [g.get('start_time') for g in games or []],
+                                      now or datetime.now(timezone.utc), notifier)
+        if msg: print(msg)
+    except Exception as exc:  # noqa: BLE001 — the closing capture must not fail because of the alert
+        print(f'card alert check failed: {type(exc).__name__}')
 
 
 if __name__ == '__main__': raise SystemExit(main())
